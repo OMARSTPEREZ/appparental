@@ -1,0 +1,45 @@
+
+:root{font:16px/1.6 "Segoe UI",system-ui,sans-serif;color:#142d27;background:#f4f7f4;--green:#11634f;--dark:#102d26;--line:#d9e5df}
+*{box-sizing:border-box}body{margin:0}a{color:var(--green);text-underline-offset:.25em}a:focus-visible{outline:3px solid #d39816;outline-offset:3px}
+header{background:white;border-bottom:1px solid var(--line)}.top{width:min(1160px,92%);margin:auto;min-height:78px;display:flex;align-items:center;gap:1.3rem;flex-wrap:wrap;padding:12px 0}
+.access{font-weight:700;padding:.45rem .75rem;border:1px solid var(--line);border-radius:.45rem}.brand{font-weight:850;font-size:1.3rem;color:var(--dark);text-decoration:none;white-space:nowrap}
+.small-mark,.mark{display:inline-grid;place-items:center;background:var(--green);color:white;font-weight:900;border-radius:25%;width:2rem;height:2rem}.mark{width:4rem;height:4rem;font-size:2.25rem}
+nav{display:flex;gap:1rem;margin-left:auto;flex-wrap:wrap}nav a{color:var(--dark);text-decoration:none}nav a[aria-current]{color:var(--green);font-weight:750;text-decoration:underline}
+main{width:min(1160px,92%);margin:auto;min-height:70vh}.hero{display:grid;grid-template-columns:1.4fr 1fr;gap:3rem;align-items:center;padding:clamp(3rem,8vw,7rem) 0}.eyebrow{font-size:.875rem;font-weight:800;letter-spacing:.08em;color:var(--green)}
+h1,h2,h3{line-height:1.15;margin-top:0}h1{font-size:clamp(2.5rem,6vw,5.2rem);letter-spacing:-.05em;max-width:14ch;margin-bottom:1rem}h2{font-size:clamp(1.4rem,3vw,2.1rem)}
+.hero p:not(.eyebrow),.reading>p:not(.eyebrow){font-size:1.1rem;max-width:55ch}.hero-panel{background:var(--dark);color:white;border-radius:1.4rem;padding:2rem;box-shadow:0 20px 45px #102d2622}.hero-panel .mark{margin-bottom:1.2rem;background:#287e65}.hero-panel ol{padding-left:1.3rem;margin-bottom:0}.hero-panel li{padding:.4rem 0}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:1rem;margin-top:1.6rem}.button{background:var(--green);color:white;text-decoration:none;display:inline-block;padding:.75rem 1rem;border-radius:.55rem;font-weight:750}.button:hover{background:#084936}.secondary{font-weight:700}
+.section{padding:0 0 4rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:1rem}article,.notice{padding:1.4rem;background:white;border:1px solid var(--line);border-radius:.9rem}article p:last-child,.notice p:last-child{margin-bottom:0}.reading{max-width:760px;padding:3.4rem 0 4rem}.reading h1{max-width:100%}.reading h2{margin-top:1.8rem}.reading article{margin-bottom:1rem;scroll-margin:1rem}.reading article h2{margin-top:0}.notice{border-left:5px solid #d39816}
+footer{border-top:1px solid var(--line);padding:1.4rem 4%;display:flex;gap:1rem;justify-content:space-between;flex-wrap:wrap}
+@media(max-width:700px){.top{gap:.75rem}nav{margin-left:0;width:100%;column-gap:.95rem}.hero{grid-template-columns:1fr;gap:1.6rem;padding-top:2.5rem}}
+
+[hidden]{display:none!important}
+
+/* Aspecto corporativo SST */
+body.portada{background:#eef3ee}
+.portada header{position:absolute;z-index:2;top:0;left:0;width:100%;background:transparent;border:0}
+.portada .top{margin:1.2rem auto 0;padding:.65rem 1.25rem;min-height:66px;border-radius:1.1rem;background:#112720ed;border:1px solid #deece744;box-shadow:0 10px 40px #0004}
+.portada .brand,.portada .top nav a,.portada .access{color:#f2f8f3}
+.portada .access{border-color:#99cbb490}
+.portada .top nav a[aria-current]{color:#b9f3d5}
+.portada main{width:100%}
+.hero-sst{min-height:clamp(590px,82vh,860px);display:flex;align-items:center;margin:0;padding:7.5rem 0 3.5rem;color:#fff;background-color:#102d26;background-image:linear-gradient(90deg,#0b201ce8 0%,#0b201cb0 45%,#0b201c32 100%),url("sst-prevencion-hero.png");background-position:center,right center;background-size:cover}
+.hero-copy{width:min(1160px,92%);margin:auto}
+.hero-sst h1{max-width:13ch;font-size:clamp(2.7rem,6vw,5.4rem);letter-spacing:-.06em}
+.hero-sst p:not(.eyebrow){max-width:42ch;font-size:clamp(1.05rem,2vw,1.27rem);color:#e3eee8}
+.hero-sst .eyebrow{color:#b9f3d5}
+.hero-sst .button{background:#d8f1bd;color:#142d27;padding:.85rem 1.15rem}
+.hero-sst .button:hover{background:#ebf9d9}
+.hero-sst .secondary{color:#f2f8f3}
+.portada .section{width:min(1160px,92%);margin:auto;padding:3rem 0 4rem}
+.access-page{padding-top:3rem}
+.access-page h1{margin-bottom:1.5rem}
+.access-links{margin:1.2rem 0}
+.access-card{background:white;padding:clamp(1rem,3vw,1.65rem);margin-bottom:1rem;border:1px solid var(--line);border-radius:1rem;scroll-margin-top:1rem}
+.access-card h2{margin:0 0 .7rem}
+.access-card p{margin:0 0 1rem}
+.access-card dl{margin:1rem 0 0;display:grid;gap:1rem}
+.access-card dt{font-weight:800}
+.access-card dd{margin:.25rem 0 0}
+.download-card a{margin-right:1rem}
+@media(max-width:700px){.portada .top{margin-top:.6rem;padding:.65rem .85rem}.hero-sst{min-height:650px;padding-top:12rem;background-position:center,65% center;background-image:linear-gradient(90deg,#0b201ce8,#0b201c94),url("sst-prevencion-hero.png")}}
