@@ -34,3 +34,8 @@ Thumbs.db
 # Código fuente web-only
 web-build/
 dist/
+
+# Firebase server credentials must stay outside the client
+*firebase-adminsdk*.json
+*service-account*.json
+firebase-debug*.log

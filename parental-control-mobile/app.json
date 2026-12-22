@@ -3,7 +3,7 @@
     "name": "Kibbo - Seguridad Familiar",
     "slug": "kibbo-seguridad-familiar",
     "scheme": "kibbo",
-    "version": "1.0.0",
+    "version": "1.0.4",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "com.kibbo.seguridadfamiliar",
-      "versionCode": 1,
+      "versionCode": 5,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.ACCESS_FINE_LOCATION",

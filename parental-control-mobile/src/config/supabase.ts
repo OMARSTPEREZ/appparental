@@ -27,3 +27,13 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     },
   },
 });
+
+// Pairing starts before the phone has an account. Do not wait on parent session refresh.
+export const pairingClient = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    storageKey: 'kibbo-pairing',
+    persistSession: false,
+    detectSessionInUrl: false,
+    autoRefreshToken: false,
+  },
+});

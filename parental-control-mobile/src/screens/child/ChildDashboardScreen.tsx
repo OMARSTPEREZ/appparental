@@ -1,3 +1,14 @@
+import {PhoneNotices} from '../../components/AppNotices';
+import {PhoneUsage} from '../../components/UsagePanel';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ShareRoute } from '../../components/ShareRoute';
+import { PermissionSetup } from '../../components/PermissionSetup';
+import { useChildAccess } from '../../services/useChildAccess';
+import * as Network from 'expo-network';
+import { requireOptionalNativeModule } from 'expo';
+import { percentage } from '../../services/battery';
+import * as Battery from 'expo-battery';
+import { AppState } from 'react-native';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -22,7 +33,6 @@ import { locationService } from '../../services/locationService';
 import { notificationService } from '../../services/notificationService';
 import { realtimeService } from '../../services/realtimeService';
 import { supabase } from '../../config/supabase';
-import { isTimeInSchedule } from '../../utils/geofence';
 import { theme } from '../../theme/theme';
 
 type Props = {
@@ -32,12 +42,16 @@ type Props = {
 type LockReason = 'PAUSA_FAMILIAR' | 'BEDTIME' | 'SCHOOL' | 'MANUAL';
 
 export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
-  const childId = 'child_mateo_01';
+  const [phoneName, setPhoneName] = useState('Mi teléfono');
+  useEffect(() => {
+    void storageService.getPhoneName().then(name => { if (name) setPhoneName(name); });
+  }, []);
+  const [childId, setChildId] = useState('');
+  const [showPinInput, setShowPinInput] = useState(false);
+  const [enteredPin, setEnteredPin] = useState('');
+  useEffect(() => { storageService.getChildId().then(id => setChildId(id || '')); }, []);
   const [isLocked, setIsLocked] = useState(false);
   const [lockReason, setLockReason] = useState<LockReason>('PAUSA_FAMILIAR');
-  const [dailyMinutesLimit] = useState(120);
-  const [minutesUsed] = useState(45);
-  const remainingMinutes = Math.max(0, dailyMinutesLimit - minutesUsed);
 
   // Anti-Uninstall Security State
   const [isUninstallModalVisible, setIsUninstallModalVisible] = useState(false);
@@ -47,72 +61,39 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
 
   // Stealth Mode & Dialer Code state
   const [isIconHidden, setIsIconHidden] = useState(false);
+  const [visibilityChecked, setVisibilityChecked] = useState(false);
   const [showDialerInfoModal, setShowDialerInfoModal] = useState(false);
 
-  // Schedules configured
-  const [bedtimeConfig] = useState({ enabled: true, start: '22:00', end: '06:00' });
-  const [schoolConfig] = useState({ enabled: true, start: '08:00', end: '14:00' });
-
-  // One-Tap Permission Setup State
-  const [showPermissionsBanner, setShowPermissionsBanner] = useState(true);
-  const [isGrantingAll, setIsGrantingAll] = useState(false);
-  const [permissionsGranted, setPermissionsGranted] = useState(false);
-
-  const handleGrantAllPermissions = async () => {
-    setIsGrantingAll(true);
-    try {
-      // 1. Request GPS Location (Foreground & Background)
-      await locationService.requestPermissions();
-
-      // 2. Request Notifications
-      await notificationService.requestPermissions();
-
-      // 3. Mark as granted
-      setPermissionsGranted(true);
-      setShowPermissionsBanner(false);
-
-      Alert.alert(
-        '🛡️ Permisos Concedidos',
-        'Todos los permisos de protección, geolocalización y notificaciones de Kibbo han sido activados correctamente.',
-        [{ text: 'Entendido' }]
-      );
-    } catch (err: any) {
-      Alert.alert('Permisos', 'Algunos permisos requieren confirmación manual en Ajustes del teléfono.');
-    } finally {
-      setIsGrantingAll(false);
-    }
+  const access = useChildAccess();
+  const [setup, setSetup] = useState<'auto' | 'open' | 'later'>('auto');
+  const [choice, setChoice] = useState<{ id: string; enabled: boolean } | null>(null);
+  useEffect(() => {
+    if (!childId) return;
+    let active = true;
+    void AsyncStorage.getItem('share:' + childId).then(value => {
+      if (active && value !== null) setChoice({id:childId,enabled:value === 'yes'});
+    });
+    return () => { active=false; };
+  }, [childId]);
+  const sharing = !!childId && choice?.id === childId && choice.enabled;
+  const choose = (enabled:boolean) => {
+    if (!childId) return;
+    setChoice({id: childId, enabled});
+    void AsyncStorage.setItem('share:' + childId, enabled ? 'yes' : 'no');
   };
-
-  // Evaluate automatic schedules (Bedtime / School)
-  const evaluateSchedules = () => {
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
-    if (bedtimeConfig.enabled && isTimeInSchedule(timeStr, bedtimeConfig.start, bedtimeConfig.end)) {
-      setIsLocked(true);
-      setLockReason('BEDTIME');
-      return true;
-    }
-
-    // School mode (typically Monday to Friday)
-    const dayOfWeek = now.getDay(); // 0 is Sunday, 6 is Saturday
-    const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 5;
-    if (schoolConfig.enabled && isWeekday && isTimeInSchedule(timeStr, schoolConfig.start, schoolConfig.end)) {
-      setIsLocked(true);
-      setLockReason('SCHOOL');
-      return true;
-    }
-
-    return false;
-  };
+  const gpsReady = access.state?.location === 'granted';
+  const gpsRef = React.useRef(false);
+  const refreshRef = React.useRef<(() => void) | null>(null);
+  useEffect(() => {
+    gpsRef.current = gpsReady;
+    refreshRef.current?.();
+  }, [gpsReady]);
 
   useEffect(() => {
-    // Check initial schedule
-    evaluateSchedules();
-
     // Load initial stealth mode state
     storageService.getAppIconHidden().then((hidden) => {
       setIsIconHidden(hidden);
+      setVisibilityChecked(true);
     });
 
     // Check initial deep link
@@ -129,16 +110,55 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
       }
     });
 
-    // Re-check schedules every 30 seconds
-    const interval = setInterval(() => {
-      evaluateSchedules();
-    }, 30000);
-
-    // Publish initial device telemetry to Supabase (Battery %, GPS)
-    realtimeService.publishTelemetry(childId, 88, true);
+    const display = requireOptionalNativeModule<{ screenOff(): boolean | null }>('KibboDisplay');
+    let stopped = false;
+    let pending = false;
+    let queued = false;
+    async function refreshBattery() {
+      if (!childId || stopped) return;
+      if (pending) { queued = true; return; }
+      pending = true;
+      try {
+        const [level, state, network] = await Promise.all([
+          Battery.getBatteryLevelAsync().catch(() => -1),
+          Battery.getBatteryStateAsync().catch(() => Battery.BatteryState.UNKNOWN),
+          Network.getNetworkStateAsync().catch(() => null),
+        ]);
+        const chargeState = state === Battery.BatteryState.CHARGING ? 'charging'
+          : state === Battery.BatteryState.FULL ? 'full'
+          : state === Battery.BatteryState.NOT_CHARGING ? 'paused'
+          : state === Battery.BatteryState.UNPLUGGED ? 'unplugged' : 'unknown';
+        if (!stopped) await realtimeService.publishTelemetry(childId, percentage(level), chargeState, {
+          isGpsOn: gpsRef.current,
+          network: network?.type ?? 'UNKNOWN',
+          screenOff: display?.screenOff() ?? null,
+          background: AppState.currentState === 'background',
+        });
+      } catch (error) {
+        console.warn('No se pudo sincronizar la batería', error);
+      } finally {
+        pending = false;
+        if (queued && !stopped) { queued = false; void refreshBattery(); }
+      }
+    }
+    refreshRef.current = refreshBattery;
+    void refreshBattery();
+    const timer = setInterval(refreshBattery, 60000);
+    const resume = AppState.addEventListener('change', () => { void refreshBattery(); });
+    const netListener = Network.addNetworkStateListener(() => { void refreshBattery(); });
+    let power: ReturnType<typeof Battery.addBatteryStateListener> | undefined;
+    try { power = Battery.addBatteryStateListener(refreshBattery); }
+    catch { /* Periodic refresh still reads the charge state. */ }
+    let battery: ReturnType<typeof Battery.addBatteryLevelListener> | undefined;
+    try { battery = Battery.addBatteryLevelListener(refreshBattery); }
+    catch { /* Polling remains available without native events. */ }
 
     // Subscribe to remote commands dispatched by Parent via Supabase Realtime
-    const unsubscribe = realtimeService.subscribeToCommands(childId, (cmd) => {
+    const unsubscribe = !childId ? () => {} : realtimeService.subscribeToCommands(childId, (cmd) => {
+      if (cmd.targetChildId !== childId || cmd.payload?.rulesUpdated) return;
+      if (['LOCK', 'PAUSE_DEVICE', 'UNLOCK'].includes(cmd.type)) {
+        void notificationService.sendLocalAlert('Kibbo', cmd.type === 'UNLOCK' ? 'Pausa finalizada' : 'Pausa familiar activada');
+      }
       if (cmd.type === 'LOCK' || cmd.type === 'PAUSE_DEVICE') {
         setIsLocked(true);
         setLockReason(cmd.payload?.reason === 'SCHOOL' ? 'SCHOOL' : cmd.payload?.reason === 'BEDTIME' ? 'BEDTIME' : 'PAUSA_FAMILIAR');
@@ -193,40 +213,33 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
     });
 
     return () => {
-      clearInterval(interval);
+      stopped = true;
+      refreshRef.current = null;
+      clearInterval(timer);
+      resume.remove();
+      netListener.remove();
+      battery?.remove();
+      power?.remove();
       unsubscribe();
       linkSub.remove();
     };
-  }, []);
+  }, [childId]);
 
   const handleSendSOS = async () => {
+    if (!childId) return Alert.alert('SOS', 'Primero vincula el dispositivo.');
     try {
-      const loc = await locationService.getCurrentLocation();
-      
-      // 1. Send immediate SOS_ALERT command to Supabase commands table & realtime broadcast
-      await realtimeService.sendCommand(childId, 'SOS_ALERT', {
-        latitude: loc?.latitude,
-        longitude: loc?.longitude,
+      const loc = await Promise.race([
+        gpsReady ? locationService.getCurrentLocation().catch(() => null) : Promise.resolve(null),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 3000))
+      ]);
+      const ok = await realtimeService.sendCommand(childId, 'SOS_ALERT', {
+        latitude: loc?.latitude, longitude: loc?.longitude
       });
-
-      // 2. Publish current GPS coordinates
-      if (loc) {
-        await realtimeService.publishLocation(childId, loc);
-      }
-
-      await notificationService.sendLocalAlert(
-        '🚨 ALERTA SOS TRANSMITIDA',
-        `Tus padres han recibido tu alerta de pánico y ubicación GPS en tiempo real.`
-      );
-
-      Alert.alert(
-        '¡Alerta SOS Enviada!',
-        `Se ha transmitido la señal a Supabase Realtime con tus coordenadas (${loc?.latitude.toFixed(4) || '4.7110'}, ${loc?.longitude.toFixed(4) || '-74.0721'}). Tus padres han recibido la notificación.`,
-        [{ text: 'Entendido' }]
-      );
-    } catch (err) {
-      console.error('Error sending SOS:', err);
-      Alert.alert('Alerta SOS', 'Señal de emergencia enviada a tus padres.');
+      if (!ok) throw Error('Sin confirmación');
+      if (loc) void realtimeService.publishLocation(childId, loc).catch(console.warn);
+      Alert.alert('SOS registrado', 'El servidor recibió el aviso. La recepción por tu familia aún no está confirmada.');
+    } catch {
+      Alert.alert('SOS sin confirmar', 'Intenta comunicarte directamente con tu familia.');
     }
   };
 
@@ -277,6 +290,8 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
         setIsUninstallModalVisible(false);
         setUninstallPin('');
         setFailedAttempts(0);
+        await storageService.saveChildId(null);
+        setChildId('');
         await storageService.saveUserRole(null);
         const parentNav = navigation.getParent();
         if (parentNav && typeof parentNav.reset === 'function') {
@@ -332,12 +347,9 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
             app_name: 'Seguridad Anti-Desinstalación',
             title: '🚨 Intento No Autorizado de Desinstalación',
             message:
-              'Se detectaron 3 intentos fallidos de ingresar el PIN del padre para desinstalar o desvincular Kibbo en el dispositivo de Mateo.',
+              'Se detectaron 3 intentos fallidos de ingresar el PIN del padre para desinstalar o desvincular Kibbo en el dispositivo vinculado.',
           });
-          await realtimeService.sendCommand(childId, 'SOS_ALERT', {
-            type: 'UNAUTHORIZED_UNINSTALL_ATTEMPT',
-            attempts: 3,
-          });
+
         } catch (err) {
           console.warn('Error saving uninstall security alert:', err);
         }
@@ -357,23 +369,32 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
     }
   };
 
+  if (!isLocked && (setup === 'open' || (setup === 'auto' && (!access.ready || choice?.id !== childId)))) {
+    return <PermissionSetup childId={childId} access={access} sharing={sharing} onShare={choose} onSOS={handleSendSOS} onDone={() => {
+      if (!sharing || !gpsReady) choose(false);
+      setSetup('later');
+    }} />;
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
       <ScrollView contentContainerStyle={styles.container}>
         {/* Header */}
         <View style={styles.header}>
           <View>
             <View style={styles.pillContainer}>
-              <View style={styles.greenPulse} />
-              <Text style={styles.pillText}>KIBBO SUPERVISADO</Text>
+              <View style={[styles.greenPulse, !access.ready && { backgroundColor: '#FBBF24' }]} />
+              <Text style={styles.pillText}>{access.ready ? 'TELÉFONO VINCULADO' : 'CONFIGURACIÓN PENDIENTE'}</Text>
             </View>
-            <Text style={styles.title}>Hola, Mateo 👋</Text>
+            <Text numberOfLines={1} style={[styles.title, { maxWidth: 245 }]}>{phoneName}</Text>
           </View>
           <TouchableOpacity style={styles.switchBtn} onPress={handleResetRole}>
             <Ionicons name="swap-horizontal" size={20} color={theme.colors.textSecondary} />
           </TouchableOpacity>
         </View>
+
+        <ShareRoute childId={childId} enabled={gpsReady} sharing={sharing} onChange={choose} blocked={!visibilityChecked || isIconHidden || isLocked} />
 
         {/* Stealth Mode Active Notice */}
         {isIconHidden && (
@@ -390,63 +411,13 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </TouchableOpacity>
         )}
 
-        {/* ── ASISTENTE DE PERMISOS: 1 SOLO BOTÓN PARA AUTORIZAR TODO ── */}
-        {showPermissionsBanner && !permissionsGranted && (
-          <View
-            style={{
-              backgroundColor: 'rgba(16, 185, 129, 0.12)',
-              borderWidth: 1,
-              borderColor: 'rgba(16, 185, 129, 0.35)',
-              borderRadius: 16,
-              padding: 16,
-              marginBottom: 16,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  backgroundColor: 'rgba(16, 185, 129, 0.2)',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Ionicons name="shield-checkmark" size={20} color="#10B981" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '800' }}>
-                  Protección de Dispositivo
-                </Text>
-                <Text style={{ color: '#94A3B8', fontSize: 12 }}>
-                  Ubicación GPS, Cámara, Notificaciones y Alertas
-                </Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              style={{
-                backgroundColor: '#10B981',
-                paddingVertical: 12,
-                borderRadius: 12,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                marginTop: 6,
-              }}
-              activeOpacity={0.85}
-              disabled={isGrantingAll}
-              onPress={handleGrantAllPermissions}
-            >
-              <Ionicons name="checkmark-done-circle" size={18} color="#FFFFFF" />
-              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                {isGrantingAll ? 'Activando Protección...' : 'Permitir Todos los Accesos'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
+        <TouchableOpacity onPress={() => setSetup('open')} style={{ marginBottom: 16, backgroundColor: '#172338', padding: 16, borderRadius: 16 }}>
+          <Text style={{ color: access.ready ? '#34D399' : '#FBBF24', fontSize: 16, fontWeight: '700' }}>
+            {access.ready ? 'Revisar permisos' : 'Completar configuración'} · {access.count} de 2
+          </Text>
+          {!gpsReady && <Text style={{ color: '#CBD5E1', marginTop: 6 }}>El SOS se enviará sin ubicación.</Text>}
+          {access.state?.notifications !== 'granted' && <Text style={{ color: '#CBD5E1', marginTop: 6 }}>Avisos locales pendientes.</Text>}
+        </TouchableOpacity>
 
         {/* PROMINENT SINGLE-TAP SOS EMERGENCY BUTTON */}
         <View style={styles.sosContainer}>
@@ -459,11 +430,13 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
               <MaterialCommunityIcons name="alert-octagon" size={38} color={theme.colors.white} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.sosButtonText}>🚨 BOTÓN SOS DE EMERGENCIA</Text>
-                <Text style={styles.sosButtonSub}>Peligro • Transmitir GPS inmediato a tus padres</Text>
+                <Text style={styles.sosButtonSub}>{gpsReady ? 'Enviar SOS con ubicación si está disponible' : 'Enviar SOS sin ubicación'}</Text>
               </View>
             </View>
           </TouchableOpacity>
         </View>
+
+
 
         {/* Lock Overlay Banner if device is locked */}
         {isLocked && (
@@ -483,8 +456,8 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
               <MaterialCommunityIcons name="shield-check" size={28} color={theme.colors.childAccent} />
             </View>
             <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={styles.statusTitle}>Protección Familiar Activa</Text>
-              <Text style={styles.statusSubtitle}>Kibbo • Conectado con Familia</Text>
+              <Text style={styles.statusTitle}>Vínculo familiar</Text>
+              <Text style={styles.statusSubtitle}>{access.ready ? 'Permisos básicos concedidos' : 'Funciones limitadas'}</Text>
             </View>
           </View>
 
@@ -497,28 +470,8 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </TouchableOpacity>
         </View>
 
-        {/* Daily Screen Time Card */}
-        <View style={styles.timeCard}>
-          <Text style={styles.cardHeaderTitle}>Tiempo Disponible Hoy</Text>
-          <View style={styles.timeDisplay}>
-            <Text style={styles.timeBigNumber}>{remainingMinutes}</Text>
-            <Text style={styles.timeUnit}>min restantes</Text>
-          </View>
-
-          <View style={styles.progressBarBg}>
-            <View
-              style={[
-                styles.progressBarFill,
-                { width: `${(minutesUsed / dailyMinutesLimit) * 100}%` },
-              ]}
-            />
-          </View>
-
-          <View style={styles.timeFoot}>
-            <Text style={styles.timeFootText}>Usado: {minutesUsed} min</Text>
-            <Text style={styles.timeFootText}>Límite diario: {dailyMinutesLimit} min</Text>
-          </View>
-        </View>
+        {!!childId && <PhoneNotices key={'notices:'+childId} blocked={!visibilityChecked || isIconHidden || isLocked}/>}
+        {!!childId && <PhoneUsage key={childId} id={childId}/>}
 
         {/* Card: Ocultar Aplicación (Modo Sigiloso) */}
         <View style={styles.stealthControlCard}>
@@ -601,7 +554,7 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
       {/* ── FULL-SCREEN LOCK OVERLAY (PAUSA FAMILIAR / BEDTIME / MODO ESCOLAR) ── */}
       <Modal visible={isLocked} animationType="fade" transparent={false} statusBarTranslucent>
         <SafeAreaView style={styles.lockModalContainer}>
-          <StatusBar barStyle="light-content" backgroundColor="#070D1E" />
+          <StatusBar barStyle="light-content" />
           <View style={styles.lockContent}>
             {/* Ambient Shield Halo */}
             <View style={styles.lockIconHalo}>
@@ -658,9 +611,9 @@ export const ChildDashboardScreen: React.FC<Props> = ({ navigation }) => {
 
             <Text style={styles.lockSubtitle}>
               {lockReason === 'BEDTIME'
-                ? 'El uso de aplicaciones está restringido durante la noche (22:00 a 06:00) para proteger tu sueño y bienestar.'
+                ? 'El uso de aplicaciones está restringido durante la noche para proteger tu sueño y bienestar.'
                 : lockReason === 'SCHOOL'
-                ? 'El dispositivo está en pausa escolar (08:00 a 14:00) para favorecer la concentración en el aula.'
+                ? 'El dispositivo está en pausa escolar para favorecer la concentración en el aula.'
                 : 'Tus padres han pausado este dispositivo. Es momento de desconectarse, estudiar o compartir en familia.'}
             </Text>
 

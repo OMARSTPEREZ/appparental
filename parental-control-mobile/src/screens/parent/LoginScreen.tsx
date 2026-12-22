@@ -82,37 +82,6 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
     opacity: haloOpacity.value,
   }), [haloScale, haloOpacity]);
 
-  const syncParentRecord = async (
-    userId: string,
-    userEmail: string,
-    name: string,
-    avatar: string
-  ) => {
-    try {
-      // 1. Create or retrieve parent in Supabase 'parents' table
-      const { error } = await supabase
-        .from('parents')
-        .upsert({
-          id: userId,
-          email: userEmail,
-          name: name,
-          admin_pin: '0000',
-        });
-
-      if (error) {
-        console.warn('Note: parent upsert note:', error.message);
-      }
-
-      // 2. Persist session parent ID and user role
-      await storageService.saveParentId(userId);
-      await storageService.saveUserRole('parent');
-    } catch (err) {
-      console.error('Error syncing parent record:', err);
-      await storageService.saveParentId(userId);
-      await storageService.saveUserRole('parent');
-    }
-  };
-
   // Helper to translate Supabase technical English errors to clean Spanish
   const translateAuthError = (message: string): string => {
     if (!message) return 'Ocurrió un error inesperado. Inténtalo de nuevo.';
@@ -213,7 +182,7 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
 
   // Process incoming authentication URL from WebBrowser session or Native Deep Linking
   const handleAuthUrl = async (url: string) => {
-    console.log('[Auth] Processing callback URL:', url);
+
     try {
       const params = extractParamsFromUrl(url);
 
@@ -231,17 +200,6 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
         }
 
         if (data?.session?.user) {
-          const u = data.session.user;
-          await syncParentRecord(
-            u.id,
-            u.email || 'padre@kibbo.app',
-            u.user_metadata?.full_name || 'Padre de Familia',
-            u.user_metadata?.avatar_url || 'https://api.dicebear.com/7.x/bottts/png?seed=parent'
-          );
-          navigation.reset({
-            index: 0,
-            routes: [{ name: 'ParentDashboard' }],
-          });
           return;
         }
       }
@@ -257,17 +215,6 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
         }
 
         if (data?.session?.user) {
-          const u = data.session.user;
-          await syncParentRecord(
-            u.id,
-            u.email || 'padre@kibbo.app',
-            u.user_metadata?.full_name || 'Padre de Familia',
-            u.user_metadata?.avatar_url || 'https://api.dicebear.com/7.x/bottts/png?seed=parent'
-          );
-          navigation.reset({
-            index: 0,
-            routes: [{ name: 'ParentDashboard' }],
-          });
           return;
         }
       }
@@ -282,6 +229,8 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
 
   // Deep linking listener for external redirects (cold & warm start)
   useEffect(() => {
+    // Supabase detects web callbacks automatically in config/supabase.ts.
+    if (Platform.OS === 'web') return;
     const handleUrlEvent = (event: { url: string }) => {
       if (
         event.url &&
@@ -306,60 +255,10 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
       }
     });
 
-    // On Web, immediately inspect the window URL for OAuth access_token or code
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      const currentUrl = window.location.href;
-      if (currentUrl.includes('access_token=') || currentUrl.includes('code=')) {
-        handleAuthUrl(currentUrl);
-      }
-    }
-
     return () => {
       linkSub.remove();
     };
   }, []);
-
-  // Global listener for Supabase authentication state
-  useEffect(() => {
-    // 1. Check if session already exists (e.g. following OAuth redirect)
-    supabase.auth.getSession().then(({ data }) => {
-      if (data?.session?.user) {
-        const u = data.session.user;
-        syncParentRecord(
-          u.id,
-          u.email || 'padre@kibbo.app',
-          u.user_metadata?.full_name || 'Padre de Familia',
-          u.user_metadata?.avatar_url || 'https://api.dicebear.com/7.x/bottts/png?seed=parent'
-        );
-        navigation.reset({
-          index: 0,
-          routes: [{ name: 'ParentDashboard' }],
-        });
-      }
-    });
-
-    // 2. Realtime auth state listener
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (session?.user) {
-        await syncParentRecord(
-          session.user.id,
-          session.user.email || 'padre@kibbo.app',
-          session.user.user_metadata?.full_name || 'Padre de Familia',
-          session.user.user_metadata?.avatar_url || 'https://api.dicebear.com/7.x/bottts/png?seed=parent'
-        );
-        navigation.reset({
-          index: 0,
-          routes: [{ name: 'ParentDashboard' }],
-        });
-      }
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [navigation]);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);
@@ -427,78 +326,43 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     setLoading(true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (isSignUp) {
-        // Register new parent in Supabase Auth
-        const redirectUrl = getRedirectUri();
-        const { data, error } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password: cleanPassword,
-          options: {
-            emailRedirectTo: redirectUrl,
-            data: {
-              full_name: fullName.trim() || 'Padre / Tutor',
+      const request = isSignUp
+        ? supabase.auth.signUp({
+            email: cleanEmail,
+            password: cleanPassword,
+            options: {
+              emailRedirectTo: getRedirectUri(),
+              data: { full_name: fullName.trim() || 'Padre / Tutor' },
             },
-          },
-        });
-
-        if (error) {
-          showNotification('Error al registrarse', error.message);
-          return;
-        }
-
-        if (data?.user) {
-          await syncParentRecord(
-            data.user.id,
-            data.user.email || cleanEmail,
-            fullName.trim() || 'Padre / Tutor',
-            'https://api.dicebear.com/7.x/bottts/png?seed=parent'
-          );
-
-          if (data?.session) {
-            navigation.reset({
-              index: 0,
-              routes: [{ name: 'ParentDashboard' }],
-            });
-          } else {
-            // Registration completed; switch view to login so parent can sign in
-            setIsSignUp(false);
-            showNotification(
-              '¡Cuenta creada con éxito!',
-              'Tu cuenta ha sido registrada en Supabase. Ahora puedes iniciar sesión con tu correo y contraseña.'
-            );
-          }
-        }
-      } else {
-        // Sign in existing parent in Supabase Auth
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password: cleanPassword,
-        });
-
-        if (error) {
-          showNotification('Error al iniciar sesión', error.message);
-          return;
-        }
-
-        if (data?.user) {
-          await syncParentRecord(
-            data.user.id,
-            data.user.email || cleanEmail,
-            data.user.user_metadata?.full_name || 'Padre de Familia',
-            'https://api.dicebear.com/7.x/bottts/png?seed=parent'
-          );
-
-          navigation.reset({
-            index: 0,
-            routes: [{ name: 'ParentDashboard' }],
-          });
-        }
+          })
+        : supabase.auth.signInWithPassword({ email: cleanEmail, password: cleanPassword });
+      const result = await Promise.race([
+        request,
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 15000); }),
+      ]);
+      if (!result) {
+        showNotification('Respuesta pendiente', isSignUp
+          ? 'No pudimos confirmar el registro. Revisa tu correo y la carpeta de spam antes de volver a intentarlo.'
+          : 'El inicio de sesión está tardando. Comprueba tu conexión e inténtalo de nuevo.');
+        return;
       }
-    } catch (err: any) {
-      console.error('Email Auth Error:', err);
-      showNotification('Error de Autenticación', err.message || 'Ocurrió un error inesperado.');
+      if (result.error) {
+        showNotification(isSignUp ? 'Error al registrarse' : 'Error al iniciar sesión', result.error.message);
+        return;
+      }
+      // ParentNavigator handles sessions, including OAuth and email confirmations.
+      if (isSignUp && !result.data.session) {
+        setPassword('');
+        setIsSignUp(false);
+        showNotification('Revisa tu correo',
+          'Busca el mensaje de confirmación de Kibbo en tu bandeja de entrada o en spam. Abre el enlace y luego inicia sesión. Si ya confirmaste tu cuenta, inicia sesión directamente.');
+      }
+    } catch {
+      showNotification('Error de conexión', 'No pudimos confirmar la solicitud. Revisa tu conexión y tu correo.');
     } finally {
+      clearTimeout(timer);
       setLoading(false);
     }
   };
@@ -511,7 +375,7 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
       <ScrollView contentContainerStyle={styles.container}>
         {/* Top Navigation */}
         <View style={styles.topBar}>
@@ -673,6 +537,7 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
 
               <TouchableOpacity
                 style={styles.toggleSignUpBtn}
+                disabled={loading}
                 onPress={() => setIsSignUp(!isSignUp)}
               >
                 <Text style={styles.toggleSignUpText}>

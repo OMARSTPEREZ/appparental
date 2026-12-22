@@ -10,47 +10,37 @@ import { ParentMonitorScreen } from '../screens/parent/ParentMonitorScreen';
 import { ParentAlertsScreen } from '../screens/parent/ParentAlertsScreen';
 import { NotificationHistoryScreen } from '../screens/parent/NotificationHistoryScreen';
 import { supabase } from '../config/supabase';
-import { storageService } from '../services/storageService';
+import type { User } from '@supabase/supabase-js';
 import { theme } from '../theme/theme';
 
 const Stack = createNativeStackNavigator<ParentStackParamList>();
 
 export const ParentNavigator: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const isAuthenticated = user === undefined ? null : Boolean(user);
 
   useEffect(() => {
-    // 1. Check initial Supabase active session
-    const checkAuthStatus = async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        if (data?.session?.user) {
-          setIsAuthenticated(true);
-        } else {
-          setIsAuthenticated(false);
-        }
-      } catch (err) {
-        console.warn('Parent auth guard check warning:', err);
-        setIsAuthenticated(false);
-      }
-    };
-
-    checkAuthStatus();
-
-    // 2. Realtime listener for Supabase authentication state
-    const { data: authListener } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (session?.user) {
-        await storageService.saveParentId(session.user.id);
-        await storageService.saveUserRole('parent');
-        setIsAuthenticated(true);
-      } else {
-        setIsAuthenticated(false);
-      }
+    // INITIAL_SESSION also covers a restored session. Never await a database call here.
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
     });
-
-    return () => {
-      authListener?.subscription?.unsubscribe();
-    };
+    return () => data.subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (!user?.email) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    // Only create missing profiles. Preserve the existing family PIN and profile.
+    void supabase.from('parents').upsert({
+      id: user.id, email: user.email, name: user.user_metadata?.full_name || 'Padre / Tutor',
+    }, { onConflict: 'id', ignoreDuplicates: true }).abortSignal(controller.signal)
+      .then(({ error }) => {
+        clearTimeout(timeout);
+        if (error && !controller.signal.aborted) console.warn('Perfil pendiente de sincronizar', error.code);
+      });
+    return () => { clearTimeout(timeout); controller.abort(); };
+  }, [user]);
 
   if (isAuthenticated === null) {
     return (

@@ -39,3 +39,9 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Firebase server credentials must stay outside the client
+*firebase-adminsdk*.json
+*service-account*.json
+firebase-debug*.log
+google-services.json

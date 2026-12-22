@@ -1,9 +1,11 @@
+import {nativeUsage} from './screenTime';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { UserRole, ChildProfile, Rule } from '../types';
 
 const STORAGE_KEYS = {
   USER_ROLE: '@parental_app_role',
   PARENT_ID: '@parental_app_parent_id',
+  PHONE_NAME: '@kibbo_phone_name',
   CHILD_ID: '@parental_app_child_id',
   CHILDREN_PROFILES: '@parental_app_children_profiles',
   RULES: '@parental_app_rules',
@@ -92,12 +94,24 @@ export const storageService = {
     }
   },
 
+  async getPhoneName() {
+    return AsyncStorage.getItem(STORAGE_KEYS.PHONE_NAME);
+  },
+
+  async savePairing(id: string, name: string): Promise<void> {
+    const previous = await this.getChildId();
+    if (previous && previous !== id) await nativeUsage?.configureUsage(previous,-1).catch(console.warn);
+    await AsyncStorage.multiSet([[STORAGE_KEYS.PHONE_NAME, name], [STORAGE_KEYS.CHILD_ID, id], [STORAGE_KEYS.USER_ROLE, 'child']]);
+  },
+
   async saveChildId(childId: string | null): Promise<void> {
     try {
       if (childId) {
         await AsyncStorage.setItem(STORAGE_KEYS.CHILD_ID, childId);
       } else {
-        await AsyncStorage.removeItem(STORAGE_KEYS.CHILD_ID);
+        const id = await this.getChildId();
+        if (id) await nativeUsage?.configureUsage(id,-1).catch(console.warn);
+        await AsyncStorage.multiRemove([STORAGE_KEYS.CHILD_ID, STORAGE_KEYS.PHONE_NAME, 'family-v1:phone::' + id, 'share:' + id]);
       }
     } catch (error) {
       console.error('Error saving child ID:', error);

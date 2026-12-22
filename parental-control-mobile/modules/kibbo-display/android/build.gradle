@@ -1,0 +1,12 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'expo.modules.kibbodisplay'
+version = '1.0.0'
+android {
+  defaultConfig { consumerProguardFiles "consumer-rules.pro" }
+  namespace "expo.modules.kibbodisplay"
+}
+
+dependencies { implementation "androidx.work:work-runtime-ktx:2.10.1" }

@@ -211,7 +211,7 @@ export const ParentAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -340,7 +340,7 @@ export const ParentAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
                     </Text>
                     <Text style={styles.timelineTime}>{evt.timestamp}</Text>
                   </View>
-                  {evt.query && <Text style={styles.timelineQueryText}>"{evt.query}"</Text>}
+                  {evt.query && <Text style={styles.timelineQueryText}>&quot;{evt.query}&quot;</Text>}
                   {evt.appName && (
                     <Text style={styles.timelineAppNameText}>
                       {evt.appName} {evt.durationMinutes ? `• ${evt.durationMinutes} minutos de uso` : ''}

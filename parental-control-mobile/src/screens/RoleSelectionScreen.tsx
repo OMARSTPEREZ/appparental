@@ -20,17 +20,17 @@ type Props = {
 
 export const RoleSelectionScreen: React.FC<Props> = ({ navigation }) => {
   const handleSelectRole = async (role: 'parent' | 'child') => {
-    await storageService.saveUserRole(role);
     if (role === 'parent') {
+      await storageService.saveUserRole(role);
       navigation.replace('ParentStack');
     } else {
-      navigation.replace('ChildStack');
+      navigation.replace('ChildStack', { scan: true });
     }
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
       <View style={styles.container}>
         {/* Brand Header */}
         <View style={styles.header}>
@@ -134,7 +134,7 @@ export const RoleSelectionScreen: React.FC<Props> = ({ navigation }) => {
 
             <View style={styles.cardFooter}>
               <Text style={[styles.enterText, { color: theme.colors.childAccent }]}>
-                Configurar dispositivo protegido
+                Escanear QR y nombrar teléfono
               </Text>
               <Ionicons name="arrow-forward-circle" size={20} color={theme.colors.childAccent} />
             </View>

@@ -1,3 +1,8 @@
+import {ParentNotices} from '../../components/AppNotices';
+import { useRouteSession, RoutePanel } from '../../components/RoutePanel';
+import { useConnection } from '../../services/useConnection';
+import type { Presence } from '../../services/connection';
+import { chargeLabel } from '../../services/battery';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -8,7 +13,6 @@ import {
   StatusBar,
   ScrollView,
   Alert,
-  Linking,
   ActivityIndicator,
   Modal,
   TextInput,
@@ -17,7 +21,7 @@ import {
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RouteProp } from '@react-navigation/native';
 import { Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
-import { ParentStackParamList, LocationData, NotificationLog } from '../../types';
+import { ParentStackParamList, NotificationLog } from '../../types';
 import { realtimeService } from '../../services/realtimeService';
 import { supabase } from '../../config/supabase';
 import { formatRelativeTime } from '../../utils/formatTime';
@@ -42,17 +46,24 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
   const [selectedTab, setSelectedTab] = useState<MonitorTab>('LOCATION_STATUS');
 
   // Dynamic child name & Rename modal state
-  const [childName, setChildName] = useState<string>('Mateo');
-  const [tempChildName, setTempChildName] = useState<string>('Mateo');
+  const [childName, setChildName] = useState<string>('Dispositivo');
+  const [tempChildName, setTempChildName] = useState<string>('Dispositivo');
   const [isRenameModalVisible, setIsRenameModalVisible] = useState(false);
   const [isSavingName, setIsSavingName] = useState(false);
 
-  // Compact Telemetry states
-  const [batteryLevel, setBatteryLevel] = useState<number>(82);
-  const [networkType, setNetworkType] = useState<string>('Wi-Fi 5GHz');
+  const [power, setPower] = useState<(Presence & { state?: string; at: number }) | null>(null);
+  const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
+  useEffect(() => realtimeService.subscribeToStatusUpdates(childId, (id, status) => {
+    if (id !== childId || !status.device) return;
+    setBatteryLevel(status.device.batteryLevel);
+    const { chargeState: state, network, screenOff, background, lastSeen } = status.device;
+    setPower({ state, network, screenOff, background, lastSeen, at: Date.parse(lastSeen) });
+  }), [childId]);
+  const routeSession = useRouteSession(childId);
+  const presence = useConnection(power ?? {},routeSession.family.state.reading);
   const [showProtocolInfo, setShowProtocolInfo] = useState<boolean>(false);
 
-  const [activeCam, setActiveCam] = useState<'front' | 'back'>('back');
+  const [activeCam, setActiveCam] = useState<'front' | 'back' | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
   const [isAudioActive, setIsAudioActive] = useState(false);
   const [lastSnapshot, setLastSnapshot] = useState<string | null>(null);
@@ -61,7 +72,8 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
   // Real-time Screen Mirroring states
   const [isScreenStreaming, setIsScreenStreaming] = useState(false);
   const [isConnectingScreen, setIsConnectingScreen] = useState(false);
-  const [showRouteHistory, setShowRouteHistory] = useState(false);
+
+  const currentLocation = routeSession.current;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [touchFeedback, setTouchFeedback] = useState<{ x: number; y: number } | null>(null);
 
@@ -70,38 +82,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
   const [isTogglingLock, setIsTogglingLock] = useState(false);
 
   // Geofencing Zones State
-  const [zones, setZones] = useState<GeofenceZoneData[]>([
-    {
-      id: 'z1',
-      name: 'Colegio Bilingüe San José',
-      address: 'Cra 7 # 170-20, Bogotá',
-      latitude: 4.7110,
-      longitude: -74.0721,
-      radiusMeters: 200,
-      isAlertEnabled: true,
-      type: 'school',
-    },
-    {
-      id: 'z2',
-      name: 'Hogar Familiar',
-      address: 'Calle 127 # 15-30, Bogotá',
-      latitude: 4.7125,
-      longitude: -74.0735,
-      radiusMeters: 150,
-      isAlertEnabled: true,
-      type: 'home',
-    },
-    {
-      id: 'z3',
-      name: 'Casa de los Abuelos',
-      address: 'Calle 93 # 11-40, Bogotá',
-      latitude: 4.6980,
-      longitude: -74.0550,
-      radiusMeters: 100,
-      isAlertEnabled: true,
-      type: 'family',
-    },
-  ]);
+  const [zones, setZones] = useState<GeofenceZoneData[]>([]);
 
   // Modal to add new Safe Zone
   const [isAddZoneModalVisible, setIsAddZoneModalVisible] = useState(false);
@@ -109,14 +90,6 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
   const [newZoneRadius, setNewZoneRadius] = useState(200);
   const [newZoneType, setNewZoneType] = useState<'home' | 'school' | 'family' | 'other'>('home');
   const [isSavingZone, setIsSavingZone] = useState(false);
-
-  const [currentLocation, setCurrentLocation] = useState<LocationData>({
-    latitude: 4.7110,
-    longitude: -74.0721,
-    accuracy: 4,
-    timestamp: Date.now(),
-    address: 'Colegio Bilingüe San José, Bogotá',
-  });
 
   useEffect(() => {
     // 0. Fetch child info and device telemetry from Supabase
@@ -140,44 +113,24 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
 
         const { data: dData } = await supabase
           .from('devices')
-          .select('battery_level')
+          .select('battery_level,last_seen').eq('id', 'battery_' + childId)
           .eq('child_id', childId)
           .maybeSingle();
 
-        if (dData && dData.battery_level != null) {
+        if (dData) {
+          const at = Date.parse(dData.last_seen);
           setBatteryLevel(dData.battery_level);
+          setPower(prev => prev && prev.at >= at ? prev : { at, lastSeen: dData.last_seen });
+        } else {
+          setBatteryLevel(null);
+          setPower(null);
         }
       } catch (err) {
         console.warn('Error fetching child/telemetry:', err);
       }
     };
     fetchChildAndTelemetry();
-    // 1. Initial location fetch from Supabase locations table
-    const fetchInitialLocation = async () => {
-      try {
-        const { data } = await supabase
-          .from('locations')
-          .select('*')
-          .eq('child_id', childId)
-          .order('recorded_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (data && data.latitude && data.longitude) {
-          setCurrentLocation({
-            latitude: Number(data.latitude),
-            longitude: Number(data.longitude),
-            accuracy: data.accuracy ?? 5,
-            timestamp: new Date(data.recorded_at || Date.now()).getTime(),
-            address: data.address || 'Ubicación actual del menor',
-          });
-        }
-      } catch (err) {
-        console.warn('Error fetching location from Supabase:', err);
-      }
-    };
-    fetchInitialLocation();
-
+    const batteryTimer = setInterval(fetchChildAndTelemetry, 90000);
     // 1b. Fetch geofences from Supabase geofences table
     const fetchGeofences = async () => {
       try {
@@ -205,11 +158,6 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
     };
     fetchGeofences();
 
-    // 2. Listen for live location broadcasts
-    const unsubLocation = realtimeService.subscribeToLocation(childId, (_id, loc) => {
-      setCurrentLocation(loc);
-    });
-
     // 3. Listen for incoming notifications in real time
     const unsubNotifs = realtimeService.subscribeToNotificationLogs(childId, (log) => {
       setNotifications((prev) => [log, ...prev].slice(0, 5));
@@ -236,24 +184,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
           }));
           setNotifications(mapped);
         } else {
-          setNotifications([
-            {
-              id: 'n1',
-              childId,
-              appName: 'WhatsApp',
-              title: 'Grupo Colegio 6B',
-              message: 'Mañana tenemos entrega de ciencias a las 8am',
-              receivedAt: new Date(Date.now() - 1000 * 60 * 12).toISOString(),
-            },
-            {
-              id: 'n2',
-              childId,
-              appName: 'YouTube',
-              title: 'Nuevo video',
-              message: 'Tu canal suscrito ha publicado nuevo contenido',
-              receivedAt: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
-            },
-          ]);
+          setNotifications([]);
         }
       } catch (err) {
         console.warn('Error fetching notifications log:', err);
@@ -263,44 +194,11 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
     fetchRecentNotifs();
 
     return () => {
-      unsubLocation();
+      clearInterval(batteryTimer);
+
       unsubNotifs();
     };
   }, [childId]);
-
-  // Open Native GPS Navigation with exact coordinates (Google Maps / Waze)
-  const handleNavigateToDevice = () => {
-    const { latitude, longitude } = currentLocation;
-    const gmapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${latitude},${longitude}`;
-    const wazeUrl = `https://waze.com/ul?ll=${latitude},${longitude}&navigate=yes`;
-
-    Alert.alert(
-      'Navegación GPS Externa',
-      'Selecciona tu aplicación para trazar la ruta en tiempo real:',
-      [
-        {
-          text: 'Google Maps',
-          onPress: () => {
-            Linking.openURL(gmapsUrl).catch(() => {
-              Alert.alert('Error', 'No se pudo abrir Google Maps.');
-            });
-          },
-        },
-        {
-          text: 'Waze',
-          onPress: () => {
-            Linking.openURL(wazeUrl).catch(() => {
-              Alert.alert('Error', 'No se pudo abrir Waze.');
-            });
-          },
-        },
-        {
-          text: 'Cancelar',
-          style: 'cancel',
-        },
-      ]
-    );
-  };
 
   // Toggle Screen Mirroring stream via Realtime command
   const handleToggleScreenStream = async () => {
@@ -454,6 +352,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
 
   // Save new geofence safe zone
   const handleSaveNewZone = async () => {
+    if (!currentLocation) return Alert.alert('Ubicación pendiente', 'Espera una lectura GPS reciente.');
     if (!newZoneName.trim()) {
       Alert.alert('Nombre Requerido', 'Por favor ingresa un nombre para la zona segura.');
       return;
@@ -517,7 +416,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
   };
 
   // Evaluate current distance to each geofence zone
-  const evaluatedZones = zones.map((zone) => {
+  const evaluatedZones = !currentLocation ? [] : zones.map((zone) => {
     const distanceMeters = calculateDistanceMeters(
       currentLocation.latitude,
       currentLocation.longitude,
@@ -537,7 +436,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
       {/* ── PERSISTENT TOP HEADER & SEGMENTED TABS ── */}
       <View style={styles.persistentHeaderCard}>
         <View style={styles.header}>
@@ -560,8 +459,8 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
               </TouchableOpacity>
             </View>
             <View style={styles.onlineStatusRow}>
-              <View style={styles.onlineDot} />
-              <Text style={styles.onlineStatusText}>En línea • Conectado ahora</Text>
+              <View style={[styles.onlineDot, { backgroundColor: presence.color }]} />
+              <Text style={[styles.onlineStatusText, { color: presence.color }]}>{presence.label}{presence.detail ? ' · ' + presence.detail : ''}</Text>
             </View>
           </View>
 
@@ -665,6 +564,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
           <View>
             {/* COMPACT DEVICE TELEMETRY */}
             <View style={styles.compactTelemetryCard}>
+              <Text style={{ fontSize: 12, color: '#AABBD0', marginBottom: 8 }}>Última conexión: {presence.last}</Text>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -672,10 +572,10 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
               >
                 {/* Battery Pill */}
                 <View style={styles.telemetryPill}>
-                  <Text style={styles.telemetryEmoji}>🔋</Text>
+                  <Text style={styles.telemetryEmoji}>{presence.fresh && power?.state === 'charging' ? '⚡' : '🔋'}</Text>
                   <Text style={styles.telemetryPillText}>
                     <Text style={styles.telemetryPillBold}>Batería: </Text>
-                    {batteryLevel}% • Normal
+                    {!presence.fresh || batteryLevel == null ? "Sin dato" : [batteryLevel + "%", chargeLabel(power?.state)].filter(Boolean).join(" • ")}
                   </Text>
                 </View>
 
@@ -684,7 +584,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                   <Text style={styles.telemetryEmoji}>📶</Text>
                   <Text style={styles.telemetryPillText}>
                     <Text style={styles.telemetryPillBold}>Red: </Text>
-                    {networkType}
+                    {presence.network}
                   </Text>
                 </View>
 
@@ -696,8 +596,8 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                 >
                   <Text style={styles.telemetryEmoji}>🛡️</Text>
                   <Text style={styles.telemetryPillText}>
-                    <Text style={styles.telemetryPillBold}>Protocolo 3%: </Text>
-                    Activo
+                    <Text style={styles.telemetryPillBold}>Avisos de batería: </Text>
+                    20% y 3%
                   </Text>
                   <Ionicons
                     name={showProtocolInfo ? 'information-circle' : 'information-circle-outline'}
@@ -713,7 +613,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                 <View style={styles.protocolInfoDropdown}>
                   <Ionicons name="shield-checkmark" size={18} color="#F59E0B" />
                   <Text style={styles.protocolInfoText}>
-                    Si la batería desciende al 3%, Kibbo transmitirá la última ubicación GPS por satélite automáticamente antes de apagarse.
+                    Kibbo avisa al recibir una lectura baja (20% o menos) o crítica (3% o menos). La actualización requiere conexión y la aplicación infantil activa.
                   </Text>
                   <TouchableOpacity
                     onPress={() => setShowProtocolInfo(false)}
@@ -725,71 +625,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
               )}
             </View>
 
-            {/* Real-time Location & Navigation Card */}
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <View style={[styles.iconCircle, { backgroundColor: 'rgba(14, 165, 233, 0.15)' }]}>
-                  <Ionicons name="location" size={24} color={theme.colors.parentAccent} />
-                </View>
-                <View style={{ flex: 1, marginLeft: 12 }}>
-                  <Text style={styles.cardTitle}>Geolocalización en Tiempo Real</Text>
-                  <Text style={styles.cardSubtitle}>Ubicación GPS actualizada continuamente</Text>
-                </View>
-              </View>
-
-              <View style={styles.mapBox}>
-                <MaterialCommunityIcons name="map-marker-radius" size={44} color={theme.colors.danger} />
-                <Text style={styles.mapAddress}>{currentLocation.address || 'Ubicación Actual'}</Text>
-                <Text style={styles.mapCoords}>
-                  {currentLocation.latitude.toFixed(4)}° N, {currentLocation.longitude.toFixed(4)}° W (±5m)
-                </Text>
-              </View>
-
-              {/* Navigate to device button (Google Maps / Waze) */}
-              <View style={styles.locationActionsRow}>
-                <TouchableOpacity
-                  style={styles.navButton}
-                  activeOpacity={0.85}
-                  onPress={handleNavigateToDevice}
-                >
-                  <Ionicons name="navigate-circle" size={20} color={theme.colors.white} />
-                  <Text style={styles.navButtonText}>Navegar (Mapas / Waze)</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.routeHistoryToggleBtn}
-                  activeOpacity={0.85}
-                  onPress={() => setShowRouteHistory(!showRouteHistory)}
-                >
-                  <MaterialCommunityIcons name="history" size={20} color={theme.colors.parentAccent} />
-                  <Text style={styles.routeHistoryToggleText}>
-                    {showRouteHistory ? 'Ocultar Rutas' : 'Histórico de Rutas'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Route History Timeline */}
-              {showRouteHistory && (
-                <View style={styles.routeHistoryContainer}>
-                  <Text style={styles.routeHistoryTitle}>Rutas y Paradas Recientes (Hoy):</Text>
-                  {[
-                    { id: 'rh1', time: '14:30 - Ahora', place: 'Colegio Bilingüe San José', status: 'Estancia: 6h 15m', icon: 'school' },
-                    { id: 'rh2', time: '08:15 - 08:35', place: 'Ruta Escolar / Av. Suba', status: 'En movimiento (32 km/h)', icon: 'bus' },
-                    { id: 'rh3', time: 'Ayer 18:30 - Hoy 07:50', place: 'Hogar Familiar', status: 'Zona Segura (Estancia)', icon: 'home' },
-                  ].map((stop) => (
-                    <View key={stop.id} style={styles.timelineItem}>
-                      <View style={styles.timelineIconBox}>
-                        <Ionicons name={stop.icon as any} size={16} color={theme.colors.parentAccent} />
-                      </View>
-                      <View style={{ flex: 1, marginLeft: 10 }}>
-                        <Text style={styles.timelinePlace}>{stop.place}</Text>
-                        <Text style={styles.timelineDetails}>{stop.time} • {stop.status}</Text>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </View>
+            <RoutePanel session={routeSession} />
 
             {/* ── MÓDULO DE ZONAS SEGURAS (GEOFENCING) ── */}
             <View style={styles.card}>
@@ -826,7 +662,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                       { color: currentInsideZone ? '#10B981' : '#F59E0B' },
                     ]}
                   >
-                    {currentInsideZone
+                    {!currentLocation ? 'Sin ubicación reciente' : currentInsideZone
                       ? `🟢 Dentro de: ${currentInsideZone.name}`
                       : `🟡 Fuera de Zonas Seguras`}
                   </Text>
@@ -924,6 +760,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
               <TouchableOpacity
                 style={styles.addGeofenceBtn}
                 activeOpacity={0.85}
+                disabled={!currentLocation}
                 onPress={() => setIsAddZoneModalVisible(true)}
               >
                 <Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />
@@ -947,7 +784,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                   <Text style={styles.cardSubtitle}>
                     {isScreenStreaming
                       ? 'Monitoreo de pantalla en vivo activo • Alta definición'
-                      : 'Proyecta la pantalla activa del dispositivo'}
+                      : 'Transmisión no disponible en esta versión'}
                   </Text>
                 </View>
               </View>
@@ -997,7 +834,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                         <View style={styles.phoneIconsRow}>
                           <Ionicons name="wifi" size={13} color="#FFFFFF" />
                           <Ionicons name="cellular" size={13} color="#FFFFFF" />
-                          <Ionicons name="battery-full" size={14} color="#10B981" />
+                          <Ionicons name={batteryLevel == null ? "battery-dead-outline" : batteryLevel <= 20 ? "battery-dead" : "battery-half"} size={14} color="#10B981" />
                         </View>
                       </View>
 
@@ -1043,7 +880,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                 <TouchableOpacity
                   style={styles.startScreenButton}
                   activeOpacity={0.85}
-                  disabled={isConnectingScreen}
+                  disabled
                   onPress={handleToggleScreenStream}
                 >
                   {isConnectingScreen ? (
@@ -1054,7 +891,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                   ) : (
                     <View style={styles.loadingRow}>
                       <MaterialCommunityIcons name="cast-connected" size={22} color={theme.colors.white} />
-                      <Text style={styles.startScreenButtonText}>Ver Pantalla del Dispositivo</Text>
+                      <Text style={styles.startScreenButtonText}>Pantalla no disponible</Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -1070,7 +907,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                 <View style={{ flex: 1, marginLeft: 12 }}>
                   <Text style={styles.cardTitle}>Conmutación de Cámara Remota</Text>
                   <Text style={styles.cardSubtitle}>
-                    {lastSnapshot || 'Selecciona qué cámara activar'}
+                    {lastSnapshot || 'Captura remota no disponible'}
                   </Text>
                 </View>
               </View>
@@ -1082,7 +919,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                     activeCam === 'front' && styles.camSelectBtnActive,
                   ]}
                   onPress={() => handleSwitchCamera('front')}
-                  disabled={isCapturing}
+                  disabled
                 >
                   <MaterialCommunityIcons
                     name="camera-front-variant"
@@ -1105,7 +942,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                     activeCam === 'back' && styles.camSelectBtnActive,
                   ]}
                   onPress={() => handleSwitchCamera('back')}
-                  disabled={isCapturing}
+                  disabled
                 >
                   <MaterialCommunityIcons
                     name="camera-flip-outline"
@@ -1140,7 +977,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                 <View style={{ flex: 1, marginLeft: 12 }}>
                   <Text style={styles.cardTitle}>Audio Ambiental en Tiempo Real</Text>
                   <Text style={styles.cardSubtitle}>
-                    {isAudioActive ? 'Transmisión activa • Escuchando entorno' : 'Micrófono en reposo'}
+                    {isAudioActive ? 'Transmisión activa • Escuchando entorno' : 'No hay transmisión de audio'}
                   </Text>
                 </View>
               </View>
@@ -1151,7 +988,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                   isAudioActive ? styles.audioButtonActive : styles.audioButtonInactive,
                 ]}
                 activeOpacity={0.85}
-                onPress={handleToggleAudio}
+                disabled onPress={handleToggleAudio}
               >
                 <MaterialCommunityIcons
                   name={isAudioActive ? 'volume-high' : 'microphone-outline'}
@@ -1159,7 +996,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                   color={theme.colors.white}
                 />
                 <Text style={styles.audioButtonText}>
-                  {isAudioActive ? 'Detener Transmisión de Audio' : 'Iniciar Escucha Ambiental en Vivo'}
+                  {isAudioActive ? 'Detener Transmisión de Audio' : 'Audio no disponible'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1169,14 +1006,15 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
         {/* ── TAB 3: NOTIFICACIONES & ALERTAS ── */}
         {selectedTab === 'NOTIFICATIONS' && (
           <View>
+            <ParentNotices key={childId} id={childId}/>
             <View style={styles.card}>
               <View style={styles.cardHeader}>
                 <View style={[styles.iconCircle, { backgroundColor: 'rgba(245, 158, 11, 0.15)' }]}>
                   <MaterialCommunityIcons name="bell-ring-outline" size={24} color={theme.colors.warning} />
                 </View>
                 <View style={{ flex: 1, marginLeft: 12 }}>
-                  <Text style={styles.cardTitle}>Notificaciones Interceptadas</Text>
-                  <Text style={styles.cardSubtitle}>Alertas y mensajes recientes del menor</Text>
+                  <Text style={styles.cardTitle}>Alertas de Kibbo</Text>
+                  <Text style={styles.cardSubtitle}>Eventos del dispositivo seleccionado</Text>
                 </View>
               </View>
 
@@ -1299,7 +1137,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
         onRequestClose={() => setIsFullscreen(false)}
       >
         <SafeAreaView style={styles.fullscreenContainer}>
-          <StatusBar barStyle="light-content" backgroundColor="#000000" />
+          <StatusBar barStyle="light-content" />
           <View style={styles.fullscreenTopHeader}>
             <View style={styles.liveIndicator}>
               <View style={styles.liveDot} />
@@ -1335,7 +1173,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
                   <View style={styles.phoneIconsRow}>
                     <Ionicons name="wifi" size={14} color="#FFFFFF" />
                     <Ionicons name="cellular" size={14} color="#FFFFFF" />
-                    <Ionicons name="battery-full" size={15} color="#10B981" />
+                    <Ionicons name={batteryLevel == null ? "battery-dead-outline" : batteryLevel <= 20 ? "battery-dead" : "battery-half"} size={15} color="#10B981" />
                   </View>
                 </View>
 
@@ -1415,7 +1253,7 @@ export const ParentMonitorScreen: React.FC<Props> = ({ navigation, route }) => {
               <View style={{ flex: 1, marginLeft: 8 }}>
                 <Text style={styles.currentGpsNoticeTitle}>Punto Central de Referencia</Text>
                 <Text style={styles.currentGpsNoticeCoords}>
-                  GPS actual: {currentLocation.latitude.toFixed(4)}, {currentLocation.longitude.toFixed(4)}
+                  {currentLocation ? 'GPS: ' + currentLocation.latitude.toFixed(5) + ', ' + currentLocation.longitude.toFixed(5) : 'Esperando ubicación reciente'}
                 </Text>
               </View>
             </View>

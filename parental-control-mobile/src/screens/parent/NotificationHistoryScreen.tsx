@@ -28,68 +28,8 @@ const PAGE_SIZE = 20;
 
 type FilterType = 'TODAS' | 'WHATSAPP' | 'TIKTOK' | 'RIESGO';
 
-// Fallback sample data if Supabase table is empty initially
-const MOCK_NOTIFICATIONS: NotificationLog[] = [
-  {
-    id: 'mock_1',
-    childId: 'child_mateo_01',
-    appName: 'WhatsApp',
-    title: 'Mamá',
-    message: 'Hijo, recuerda llevar tu chaqueta que va a llover.',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 3).toISOString(),
-  },
-  {
-    id: 'mock_2',
-    childId: 'child_mateo_01',
-    appName: 'TikTok',
-    title: 'TikTok',
-    message: 'A @carlos_23 le gustó tu video compartido.',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
-  },
-  {
-    id: 'mock_3',
-    childId: 'child_mateo_01',
-    appName: 'WhatsApp',
-    title: 'Grupo Ciencias 6B',
-    message: 'Mañana tenemos entrega del experimento a primera hora.',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
-  },
-  {
-    id: 'mock_4',
-    childId: 'child_mateo_01',
-    appName: 'Instagram',
-    title: 'Mensaje directo',
-    message: 'Oye pásame la foto que tomaste en el recreo',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(),
-  },
-  {
-    id: 'mock_5',
-    childId: 'child_mateo_01',
-    appName: 'YouTube',
-    title: 'Canal Suscrito',
-    message: 'Nuevo video: ¿Cómo funciona la inteligencia artificial?',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
-  },
-  {
-    id: 'mock_6',
-    childId: 'child_mateo_01',
-    appName: 'WhatsApp',
-    title: 'Lucas',
-    message: '¿Vamos a jugar fútbol saliendo de clase?',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 60 * 22).toISOString(),
-  },
-  {
-    id: 'mock_7',
-    childId: 'child_mateo_01',
-    appName: 'TikTok',
-    title: 'Tendencias',
-    message: 'Mira los videos más populares de hoy en tu zona.',
-    receivedAt: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(),
-  },
-];
-
 export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }) => {
-  const childId = route.params?.childId || 'child_mateo_01';
+  const childId = route.params.childId;
 
   const [notifications, setNotifications] = useState<NotificationLog[]>([]);
   const [loading, setLoading] = useState(true);
@@ -106,8 +46,8 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
   const fetchNotifications = useCallback(
     async (pageIndex = 0, isRefresh = false) => {
       try {
-        if (pageIndex === 0 && !isRefresh) setLoading(true);
-        if (pageIndex > 0) setLoadingMore(true);
+
+
 
         const from = pageIndex * PAGE_SIZE;
         const to = from + PAGE_SIZE - 1;
@@ -118,9 +58,7 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
           .order('received_at', { ascending: false })
           .range(from, to);
 
-        if (childId) {
-          query = query.eq('child_id', childId);
-        }
+        query = query.eq('child_id', childId);
 
         const { data, error } = await query;
 
@@ -138,8 +76,6 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
                 message: d.message || '',
                 receivedAt: d.received_at || d.created_at || new Date().toISOString(),
               }))
-            : pageIndex === 0
-            ? MOCK_NOTIFICATIONS
             : [];
 
         if (isRefresh || pageIndex === 0) {
@@ -153,7 +89,7 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
       } catch (err) {
         console.warn('Error fetching notifications:', err);
         if (pageIndex === 0) {
-          setNotifications(MOCK_NOTIFICATIONS);
+          setNotifications([]);
         }
       } finally {
         setLoading(false);
@@ -165,7 +101,8 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
   );
 
   useEffect(() => {
-    fetchNotifications(0);
+    const initialLoad = requestAnimationFrame(() => { void fetchNotifications(0); });
+    return () => cancelAnimationFrame(initialLoad);
   }, [fetchNotifications]);
 
   const handleRefresh = () => {
@@ -175,6 +112,7 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
 
   const handleLoadMore = () => {
     if (!loading && !loadingMore && hasMore) {
+      setLoadingMore(true);
       fetchNotifications(page + 1);
     }
   };
@@ -276,7 +214,7 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -381,7 +319,7 @@ export const NotificationHistoryScreen: React.FC<Props> = ({ navigation, route }
                 <ActivityIndicator size="small" color="#38BDF8" />
                 <Text style={styles.footerLoaderText}>Cargando más notificaciones...</Text>
               </View>
-            ) : null
+            ) : undefined
           }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>

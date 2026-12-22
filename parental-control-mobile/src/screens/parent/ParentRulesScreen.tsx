@@ -89,14 +89,14 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
 
   // Automatic Schedules State (Modo Estudio / Modo Sueño)
   const [schoolMode, setSchoolMode] = useState({
-    enabled: true,
+    enabled: false,
     startTime: '08:00',
     endTime: '14:00',
     days: 'Lunes a Viernes',
   });
 
   const [bedtimeMode, setBedtimeMode] = useState({
-    enabled: true,
+    enabled: false,
     startTime: '22:00',
     endTime: '06:00',
     days: 'Todos los días',
@@ -161,22 +161,14 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
 
   // Fetch dynamic app rules from Supabase
   const fetchRulesFromSupabase = async () => {
-    setLoading(true);
+
     try {
       const { data, error } = await supabase
         .from('app_rules')
         .select('*')
         .eq('child_id', childId);
 
-      if (data && data.length > 0) {
-        setRules(data);
-      } else {
-        setRules([
-          { child_id: childId, package_name: 'com.zhiliaoapp.musically', app_name: 'TikTok', is_blocked: true, time_limit_minutes: 0 },
-          { child_id: childId, package_name: 'com.roblox.client', app_name: 'Roblox', is_blocked: false, time_limit_minutes: 45 },
-          { child_id: childId, package_name: 'com.google.android.youtube', app_name: 'YouTube', is_blocked: false, time_limit_minutes: 60 },
-        ]);
-      }
+      setRules(data ?? []);
     } catch (err) {
       console.error('Fetch error:', err);
     } finally {
@@ -236,12 +228,15 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
   const [isSavingPin, setIsSavingPin] = useState(false);
 
   useEffect(() => {
-    fetchRulesFromSupabase();
-    fetchGeofencesFromSupabase();
-    fetchLockStatus();
+    const initialLoad = requestAnimationFrame(() => {
+      void fetchRulesFromSupabase();
+      void fetchGeofencesFromSupabase();
+      void fetchLockStatus();
+    });
     storageService.getAdminPin().then((pin) => {
       if (pin) setAdminPin(pin);
     });
+    return () => cancelAnimationFrame(initialLoad);
   }, [childId]);
 
   const handleSaveNewAdminPin = async () => {
@@ -344,7 +339,6 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
         is_blocked: nextBlocked,
         time_limit_minutes: rule.time_limit_minutes,
       });
-      await realtimeService.sendCommand(childId, 'LOCK', { rulesUpdated: true });
     } catch (err) {
       console.warn('Sync error:', err);
     }
@@ -380,7 +374,6 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
         return [newRule, ...filtered];
       });
 
-      await realtimeService.sendCommand(childId, 'LOCK', { rulesUpdated: true });
 
       Alert.alert('Regla Guardada', `Restricción aplicada para ${newRule.app_name}.`);
       setModalVisible(false);
@@ -429,7 +422,7 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
         id: generatedId,
         child_id: childId,
         name: newZoneName.trim(),
-        address: newZoneAddress.trim() || 'Coordenadas GPS de Mateo',
+        address: newZoneAddress.trim() || 'Coordenadas GPS del dispositivo',
         latitude: 4.7110,
         longitude: -74.0721,
         radiusMeters: newZoneRadius,
@@ -525,7 +518,7 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
       }));
       Alert.alert(
         'Horario Escolar Configurado',
-        `El dispositivo se bloqueará automáticamente de ${editStartTime} a ${editEndTime}.`
+        `Vista previa del horario de ${editStartTime} a ${editEndTime}.`
       );
     } else {
       setBedtimeMode((prev) => ({
@@ -536,19 +529,10 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
       }));
       Alert.alert(
         'Modo Descanso Configurado',
-        `El dispositivo se bloqueará automáticamente de ${editStartTime} a ${editEndTime}.`
+        `Vista previa del horario de ${editStartTime} a ${editEndTime}.`
       );
     }
     setScheduleModalVisible(false);
-
-    try {
-      await realtimeService.sendCommand(childId, 'LOCK', {
-        reason: editingScheduleType === 'school' ? 'SCHOOL' : 'BEDTIME',
-        rulesUpdated: true,
-      });
-    } catch (err) {
-      console.warn('Realtime notification error:', err);
-    }
   };
 
   const handleToggleHideAppIcon = async (val: boolean) => {
@@ -560,8 +544,8 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
         app_name: 'Kibbo Seguridad',
         title: val ? '👁️ Modo Sigiloso Activado' : '📱 Icono de App Visible',
         message: val
-          ? 'El icono de la app ha sido ocultado del menú en el dispositivo de Mateo.'
-          : 'El icono de la app es nuevamente visible en el menú en el dispositivo de Mateo.',
+          ? 'El icono de la app ha sido ocultado del menú en el dispositivo seleccionado.'
+          : 'El icono de la app es nuevamente visible en el menú en el dispositivo seleccionado.',
       });
       Alert.alert(
         val ? 'Modo Sigiloso Activado' : 'Icono Visible',
@@ -587,7 +571,7 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
       <ScrollView contentContainerStyle={styles.container}>
         {/* Header */}
         <View style={styles.header}>
@@ -881,7 +865,7 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
                   value={schoolMode.enabled}
                   onValueChange={(val) => {
                     setSchoolMode((prev) => ({ ...prev, enabled: val }));
-                    Alert.alert('Modo Estudio', val ? 'Horario escolar activado.' : 'Horario escolar pausado.');
+                    Alert.alert('Modo Estudio', val ? 'Vista previa local del horario escolar.' : 'Horario escolar desactivado.');
                   }}
                   thumbColor={schoolMode.enabled ? theme.colors.parentAccent : '#94A3B8'}
                   trackColor={{ false: '#334155', true: 'rgba(14, 165, 233, 0.4)' }}
@@ -906,9 +890,9 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
                     { color: isSchoolActive ? '#38BDF8' : '#94A3B8' },
                   ]}
                 >
-                  {isSchoolActive
-                    ? '🟢 Activo en este momento • Bloqueo escolar en curso'
-                    : `Inactivo ahora • Se aplicará de ${schoolMode.startTime} a ${schoolMode.endTime}`}
+                  {!schoolMode.enabled ? 'Horario escolar desactivado' : isSchoolActive
+                    ? 'Vista previa • Dentro del horario escolar'
+                    : `Vista previa de ${schoolMode.startTime} a ${schoolMode.endTime}`}
                 </Text>
               </View>
 
@@ -943,7 +927,7 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
                   value={bedtimeMode.enabled}
                   onValueChange={(val) => {
                     setBedtimeMode((prev) => ({ ...prev, enabled: val }));
-                    Alert.alert('Modo Sueño', val ? 'Bloqueo nocturno activado.' : 'Bloqueo nocturno pausado.');
+                    Alert.alert('Modo Sueño', val ? 'Vista previa local del horario nocturno.' : 'Horario nocturno desactivado.');
                   }}
                   thumbColor={bedtimeMode.enabled ? '#818CF8' : '#94A3B8'}
                   trackColor={{ false: '#334155', true: 'rgba(129, 140, 248, 0.4)' }}
@@ -968,9 +952,9 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
                     { color: isBedtimeActive ? '#818CF8' : '#94A3B8' },
                   ]}
                 >
-                  {isBedtimeActive
-                    ? '🌙 Activo en este momento • Hora de descanso y dormir'
-                    : `Inactivo ahora • Se aplicará de ${bedtimeMode.startTime} a ${bedtimeMode.endTime}`}
+                  {!bedtimeMode.enabled ? 'Horario nocturno desactivado' : isBedtimeActive
+                    ? 'Vista previa • Dentro del horario nocturno'
+                    : `Vista previa de ${bedtimeMode.startTime} a ${bedtimeMode.endTime}`}
                 </Text>
               </View>
 
@@ -1005,7 +989,7 @@ export const ParentRulesScreen: React.FC<Props> = ({ navigation, route }) => {
                 </View>
               </View>
               <Text style={styles.geofencingNotice}>
-                Define perímetros circulares en metros para recibir alertas automáticas cuando el GPS de Mateo entre o salga de cada zona.
+                Define perímetros circulares en metros para recibir alertas automáticas cuando el GPS del dispositivo entre o salga de cada zona.
               </Text>
             </View>
 

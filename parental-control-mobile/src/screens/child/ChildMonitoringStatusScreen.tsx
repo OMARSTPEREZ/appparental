@@ -1,3 +1,4 @@
+import { useChildAccess, labels } from '../../services/useChildAccess';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -26,10 +27,8 @@ type Props = {
 };
 
 export const ChildMonitoringStatusScreen: React.FC<Props> = ({ navigation }) => {
-  const childId = 'child_mateo_01';
-
-  // Stealth mode state
-  const [isIconHidden, setIsIconHidden] = useState(false);
+  const [childId, setChildId] = useState('');
+  const { state } = useChildAccess();
 
   // Anti-Uninstall PIN state
   const [isUninstallModalVisible, setIsUninstallModalVisible] = useState(false);
@@ -38,9 +37,7 @@ export const ChildMonitoringStatusScreen: React.FC<Props> = ({ navigation }) => 
   const [isUninstallBlocked, setIsUninstallBlocked] = useState(false);
 
   useEffect(() => {
-    storageService.getAppIconHidden().then((hidden) => {
-      setIsIconHidden(hidden);
-    });
+    void storageService.getChildId().then(id => setChildId(id ?? ''));
   }, []);
 
   const handleStartUninstallFlow = () => {
@@ -147,53 +144,17 @@ export const ChildMonitoringStatusScreen: React.FC<Props> = ({ navigation }) => 
   };
 
   const permissions = [
-    {
-      id: 'p1',
-      title: 'Geolocalización GPS',
-      desc: 'Transmisión periódica de ubicación para seguridad y geofencing',
-      status: 'Activo',
-      icon: 'map-marker-check',
-      isOk: true,
-    },
-    {
-      id: 'p2',
-      title: 'Servicio de Accesibilidad',
-      desc: 'Supervisión de aplicaciones, límites de pantalla y bloqueos',
-      status: 'Activo',
-      icon: 'shield-check',
-      isOk: true,
-    },
-    {
-      id: 'p3',
-      title: 'Cámara y Multimedia',
-      desc: 'Transmisión remota de pantalla y verificación ambiental',
-      status: 'Activo',
-      icon: 'camera-check',
-      isOk: true,
-    },
-    {
-      id: 'p4',
-      title: 'Modo Sigiloso (Icono Oculto)',
-      desc: isIconHidden
-        ? 'El icono está oculto del cajón de apps de Android'
-        : 'Icono visible en el cajón de aplicaciones',
-      status: isIconHidden ? 'Oculto' : 'Visible',
-      icon: isIconHidden ? 'eye-off' : 'eye',
-      isOk: true,
-    },
-    {
-      id: 'p5',
-      title: 'Protección Anti-Desinstalación',
-      desc: 'Bloqueo con PIN de Administrador (máx. 3 intentos)',
-      status: isUninstallBlocked ? 'Bloqueado' : 'Protegido',
-      icon: 'shield-lock',
-      isOk: !isUninstallBlocked,
-    },
+    { id: 'location', title: 'Ubicación al usar Kibbo', icon: 'map-marker-outline',
+      desc: 'Para SOS y recorridos familiares autorizados mientras Kibbo está visible.',
+      status: state ? labels[state.location] : 'Comprobando…', isOk: state?.location === 'granted' },
+    { id: 'notifications', title: 'Notificaciones locales', icon: 'bell-outline',
+      desc: 'Avisos de Kibbo en este teléfono.',
+      status: state ? labels[state.notifications] : 'Comprobando…', isOk: state?.notifications === 'granted' },
   ];
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
       <ScrollView contentContainerStyle={styles.container}>
         {/* Header */}
         <View style={styles.header}>
@@ -205,7 +166,7 @@ export const ChildMonitoringStatusScreen: React.FC<Props> = ({ navigation }) => 
         </View>
 
         <Text style={styles.subtitle}>
-          Estado de servicios en segundo plano, seguridad anti-desinstalación y modo sigiloso.
+          Permisos básicos verificados en este teléfono.
         </Text>
 
         {/* Permissions & Services List */}

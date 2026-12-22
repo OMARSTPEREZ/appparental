@@ -1,3 +1,12 @@
+import {PermissionsPanel} from '../../components/PermissionsPanel';
+import {wifiHint} from '../../services/wifiName';
+import {ReceiveNotices,ParentNotices} from '../../components/AppNotices';
+import {ParentUsage,UsageAlerts} from '../../components/UsagePanel';
+import { TrustPanel } from '../../components/ShareRoute';
+import { useFamilyLink } from '../../services/familyLink';
+import { useConnection } from '../../services/useConnection';
+import { batteryAlertTitle, batteryAlerts, chargeLabel } from '../../services/battery';
+import { notificationService } from '../../services/notificationService';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -6,6 +15,7 @@ import {
   TouchableOpacity,
   SafeAreaView,
   StatusBar,
+  BackHandler,
   ScrollView,
   Alert,
   ActivityIndicator,
@@ -17,7 +27,7 @@ import {
 } from 'react-native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { MaterialCommunityIcons, Ionicons, FontAwesome5 } from '@expo/vector-icons';
-import { ParentStackParamList, ChildProfile, NotificationLog } from '../../types';
+import { ParentStackParamList, ChildProfile } from '../../types';
 import { supabase } from '../../config/supabase';
 import { storageService } from '../../services/storageService';
 import { realtimeService } from '../../services/realtimeService';
@@ -28,12 +38,75 @@ type Props = {
   navigation: NativeStackNavigationProp<ParentStackParamList, 'ParentDashboard'>;
 };
 
+function ConnectionBadge({ device, childId }: { childId:string; device: ChildProfile['device'] }) {
+  const family = useFamilyLink(childId,'parent');
+  const status = useConnection(device, family.state.reading);
+  return <>
+    <View style={[styles.onlineDot, { backgroundColor: status.color }]} />
+    <Text style={[styles.statusText, { color: status.color }]}>{status.label}</Text>
+  </>;
+}
+
+function BatteryPanel({ device, childId }: { device: ChildProfile['device']; childId:string }) {
+  const family = useFamilyLink(childId,'parent');
+  const status = useConnection(device, family.state.reading);
+  const fresh = status.fresh;
+  const level = fresh ? device.batteryLevel : null;
+  const label = fresh ? chargeLabel(device.chargeState) : 'Sin lectura reciente';
+  const charging = fresh && device.chargeState === 'charging';
+  const color = level == null ? '#94A3B8' : level <= 3 ? '#FB7185' : level <= 20 ? '#FBBF24' : '#34D399';
+
+  return (
+    <View style={{ marginTop: 14, padding: 13, borderRadius: 14, backgroundColor: '#101B2C' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 }}>
+        <MaterialCommunityIcons size={23} color={color}
+          name={charging ? 'battery-charging' : level == null ? 'battery-unknown' : level <= 20 ? 'battery-alert' : 'battery'} />
+        <Text style={{ fontSize: 18, fontWeight: '700', color: '#F8FAFC' }}>{level == null ? 'Sin dato' : level + '%'}</Text>
+        {!!label && <Text style={{ color: charging ? '#34D399' : '#CBD5E1', fontSize: 13, fontWeight: '600' }}>
+          {label}
+        </Text>}
+      </View>
+      <View style={{ marginVertical: 9, height: 6, backgroundColor: '#334155', borderRadius: 4 }}>
+        <View style={{ width: ((level ?? 0) + '%') as `${number}%`, height: 6, borderRadius: 4, backgroundColor: color }} />
+      </View>
+      {(status.detail || (level != null && level <= 20)) ? (
+        <Text style={{ color: '#AABBD0', fontSize: 12, marginBottom: 5 }}>
+          {[level != null && level <= 3 ? 'Batería crítica' : level != null && level <= 20 ? 'Batería baja' : '', status.detail].filter(Boolean).join(' · ')}
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 5 }}>
+        <Ionicons name={!fresh ? 'cloud-offline-outline' : status.network.startsWith('Wi-Fi') ? 'wifi' : status.network === 'Datos móviles' ? 'cellular' : 'globe-outline'} size={16} color="#94A3B8" />
+        <Text selectable style={{ color: '#D5E1F1', fontSize: 13, flexShrink: 1 }}>Red: {status.network}</Text>
+      </View>
+      {status.network==='Wi-Fi' && <Text style={{color:'#AABBD0',fontSize:12,marginBottom:6}}>
+        {wifiHint(family.state.reading?.wifiIssue)}
+      </Text>}
+      <Text style={{ color: '#AABBD0', fontSize: 12 }}>
+        Última conexión: {status.last}
+      </Text>
+      {(family.state.code || family.state.error) && <TrustPanel {...family} />}
+    </View>
+  );
+}
+
 export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [children, setChildren] = useState<ChildProfile[]>([]);
-  const [notifications, setNotifications] = useState<NotificationLog[]>([]);
-  const [selectedChildReport, setSelectedChildReport] = useState<ChildProfile | null>(null);
+  const [selectedId, selectDevice] = useState<string | null>(null);
+  const [settings, showSettings] = useState(false);
+  const selected = children.find(c => c.id === selectedId);
+
+  useEffect(() => {
+    if (!selectedId && !settings) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!navigation.isFocused()) return false;
+      selectDevice(null);
+      showSettings(false);
+      return true;
+    });
+    return () => back.remove();
+  }, [navigation, selectedId, settings]);
   const [activeSosAlert, setActiveSosAlert] = useState<{
     childId: string;
     latitude?: number;
@@ -60,8 +133,15 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
   const [isUnhideModalVisible, setIsUnhideModalVisible] = useState(false);
   const [isSendingUnhideCommand, setIsSendingUnhideCommand] = useState(false);
 
+  if (selectedId && !selected) {
+    selectDevice(null);
+
+    setIsUnhideModalVisible(false);
+  }
+
   const handleRemoteUnhideApp = async () => {
-    const targetId = children.length > 0 ? children[0].id : 'child_mateo_01';
+    if (!selected) return;
+    const targetId = selected.id;
     try {
       setIsSendingUnhideCommand(true);
       await realtimeService.sendCommand(targetId, 'TOGGLE_HIDE_ICON', { hidden: false });
@@ -177,7 +257,9 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
 
   const fetchChildrenFromSupabase = async () => {
     try {
-      // Query children and join devices
+      const { data: session } = await supabase.auth.getSession();
+      const parentId = session.session?.user.id;
+      if (!parentId) { setChildren([]);  return; }
       const { data, error } = await supabase
         .from('children')
         .select(`
@@ -192,91 +274,41 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
             is_gps_on,
             last_seen
           )
-        `);
+        `).eq('parent_id', parentId).neq('name', '');
 
       if (error || !data || data.length === 0) {
-        // Fallback default child profile if database has not been populated yet
-        setChildren([
-          {
-            id: 'child_mateo_01',
-            name: 'Mateo (Samsung A54)',
-            device: {
-              id: 'dev_m1',
-              name: 'Galaxy A54',
-              model: 'SM-A546E',
-              batteryLevel: 82,
-              isGpsOn: true,
-              isOnline: true,
-              lastSeen: 'Ahora',
-            },
-            dailyTimeLimitMinutes: 120,
-            timeUsedTodayMinutes: 45,
-            isLocked: false,
-            activeRulesCount: 4,
-          },
-        ]);
+        setChildren([]);
+        
+        return;
       } else {
         const mapped: ChildProfile[] = data.map((item: any) => {
-          const dev = Array.isArray(item.devices) ? item.devices[0] : item.devices;
+          const dev = Array.isArray(item.devices) ? item.devices.find((d: any) => d.id === 'battery_' + item.id) : item.devices;
           return {
             id: item.id,
             name: item.name,
-            dailyTimeLimitMinutes: item.daily_time_limit_minutes || 120,
+            dailyTimeLimitMinutes: item.daily_time_limit_minutes ?? 0,
             timeUsedTodayMinutes: item.time_used_today_minutes || 0,
             isLocked: !!item.is_locked,
-            activeRulesCount: 4,
+            activeRulesCount: 0,
             device: {
               id: dev?.id || 'dev_unknown',
               name: 'Dispositivo Android',
               model: 'Android Phone',
-              batteryLevel: dev?.battery_level ?? 85,
-              isGpsOn: dev?.is_gps_on ?? true,
-              isOnline: true,
-              lastSeen: dev?.last_seen ? 'Reciente' : 'Ahora',
+              batteryLevel: dev && Date.now() - Date.parse(dev.last_seen) < 180000 ? dev.battery_level : null,
+              isGpsOn: dev?.is_gps_on === true,
+              isOnline: !!dev && Date.now() - Date.parse(dev.last_seen) < 180000,
+              lastSeen: dev?.last_seen ?? '',
             },
           };
         });
-        setChildren(mapped);
+        setChildren(previous => mapped.map(child => {
+          const live = previous.find(c => c.id === child.id)?.device;
+          if (!live?.lastSeen || !live.chargeState || !child.device.isOnline) return child;
+          if (Date.parse(live.lastSeen) < Date.parse(child.device.lastSeen)) return child;
+          return { ...child, device: { ...child.device, ...live } };
+        }));
       }
 
-      // Fetch recent intercepted notifications
-      const { data: notifsData } = await supabase
-        .from('notifications_log')
-        .select('*')
-        .order('received_at', { ascending: false })
-        .limit(3);
-
-      if (notifsData && notifsData.length > 0) {
-        setNotifications(
-          notifsData.map((d: any) => ({
-            id: d.id,
-            childId: d.child_id,
-            appName: d.app_name || 'App',
-            title: d.title || 'Alerta',
-            message: d.message || '',
-            receivedAt: d.received_at,
-          }))
-        );
-      } else {
-        setNotifications([
-          {
-            id: 'nt1',
-            childId: 'child_mateo_01',
-            appName: 'WhatsApp',
-            title: 'Mamá',
-            message: '¿Hiciste las tareas de matemáticas?',
-            receivedAt: new Date(Date.now() - 1000 * 60 * 15).toISOString(),
-          },
-          {
-            id: 'nt2',
-            childId: 'child_mateo_01',
-            appName: 'TikTok',
-            title: 'Notificación',
-            message: 'Nuevo video en tendencias',
-            receivedAt: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-          },
-        ]);
-      }
     } catch (err) {
       console.warn('Error fetching data from Supabase:', err);
     } finally {
@@ -286,35 +318,44 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   useEffect(() => {
-    fetchChildrenFromSupabase();
+    const start = setTimeout(fetchChildrenFromSupabase, 0);
+    const unsubscribe = navigation.addListener('focus', fetchChildrenFromSupabase);
+    return () => { clearTimeout(start); unsubscribe(); };
+  }, [navigation]);
 
-    // 1. Subscribe to live device telemetry (Battery, GPS status) via Supabase Realtime
-    const unsubStatus = realtimeService.subscribeToStatusUpdates('child_mateo_01', (id, status) => {
-      setChildren((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, ...status } : c))
-      );
-    });
+  const [shouldNotify] = useState(batteryAlerts);
+  useEffect(() => {
+    for (const child of children) {
+      const { batteryLevel, isOnline } = child.device;
+      if (isOnline && batteryLevel != null && shouldNotify(child.id, batteryLevel)) {
+        void notificationService.sendLocalAlert(batteryAlertTitle(batteryLevel), child.name + ': ' + batteryLevel + '%');
+      }
+    }
+  }, [children, shouldNotify]);
 
-    // 2. Subscribe to incoming intercepted notifications stream (limit to 3 for recent view)
-    const unsubNotifs = realtimeService.subscribeToNotificationLogs('child_mateo_01', (log) => {
-      setNotifications((prev) => [log, ...prev].slice(0, 3));
-    });
+  const ids = JSON.stringify(children.map(child => child.id));
+  useEffect(() => {
+    const linked: string[] = JSON.parse(ids);
 
-    // 3. Subscribe to Realtime Emergency SOS alerts
-    const unsubSos = realtimeService.subscribeToSosAlerts('child_mateo_01', (alert) => {
-      setActiveSosAlert(alert);
-      Alert.alert(
-        '🚨 ¡ALERTA SOS DETECTADA!',
-        `El menor ha pulsado el botón de emergencia. Coordenadas: ${alert.latitude?.toFixed(4) || 'GPS'}, ${alert.longitude?.toFixed(4) || 'GPS'}.`
-      );
-    });
-
-    return () => {
-      unsubStatus();
-      unsubNotifs();
-      unsubSos();
-    };
-  }, []);
+    const cleanup = linked.flatMap(childId => [
+      realtimeService.subscribeToStatusUpdates(childId, (id, status) => {
+        if (id !== childId || !status.device) return;
+        const { batteryLevel: level, chargeState, lastSeen, network, screenOff, background, isGpsOn } = status.device;
+        if (!Number.isFinite(Date.parse(lastSeen))) return;
+        if (level !== null && (!Number.isInteger(level) || level < 0 || level > 100)) return;
+        setChildren(list => list.map(c => c.id !== id || Date.parse(c.device.lastSeen) > Date.parse(lastSeen) ? c : {
+          ...c, device: { ...c.device, batteryLevel: level, isOnline: true, chargeState, lastSeen, network, screenOff, background, isGpsOn: isGpsOn === true }
+        }));
+      }),
+      realtimeService.subscribeToSosAlerts(childId, alert => {
+        if (alert.childId !== childId) return;
+        setActiveSosAlert(alert);
+        void notificationService.sendLocalAlert('Kibbo · SOS', 'Tu familia solicita ayuda. Abre el panel.');
+      }),
+    ]);
+    const timer = setInterval(fetchChildrenFromSupabase, 90000);
+    return () => { clearInterval(timer); cleanup.forEach(fn => fn()); };
+  }, [ids]);
 
   const handleToggleLock = async (childId: string, currentLocked: boolean) => {
     const nextLocked = !currentLocked;
@@ -382,6 +423,7 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
   const handleLogoutAndSwitchRole = async () => {
     try {
       // 1. Sign out from active Supabase session
+      await notificationService.unregister().catch(console.warn);
       await supabase.auth.signOut();
     } catch (err) {
       console.warn('Supabase sign out error:', err);
@@ -396,8 +438,11 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+      <StatusBar barStyle="light-content" />
+      {children.map(c=><ReceiveNotices key={"notices:"+c.id} id={c.id} name={c.name}/>)}
+      {children.map(c=><UsageAlerts key={c.id} id={c.id} name={c.name}/>)}
       <ScrollView
+        key={selectedId ?? "home"}
         contentContainerStyle={styles.container}
         refreshControl={
           <RefreshControl
@@ -410,6 +455,7 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
           />
         }
       >
+        {!selected && <>
         {/* Brand Header with Avatar & Greeting */}
         <View style={styles.header}>
           <View style={styles.brandRow}>
@@ -434,6 +480,7 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </TouchableOpacity>
         </View>
 
+        </>}
         {/* Emergency SOS Banner */}
         {activeSosAlert && (
           <View style={styles.sosAlertCard}>
@@ -442,7 +489,7 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
               <View style={{ flex: 1, marginLeft: 10 }}>
                 <Text style={styles.sosAlertTitle}>🚨 ¡ALERTA SOS EN VIVO!</Text>
                 <Text style={styles.sosAlertSub}>
-                  El menor ha pulsado el botón de emergencia en su teléfono.
+                  {children.find(c => c.id === activeSosAlert.childId)?.name} solicita ayuda.
                 </Text>
               </View>
               <TouchableOpacity onPress={() => setActiveSosAlert(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
@@ -453,7 +500,7 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.sosAlertCoords}>
               <Ionicons name="location" size={16} color={theme.colors.white} />
               <Text style={styles.sosAlertCoordsText}>
-                Coordenadas GPS: {activeSosAlert.latitude?.toFixed(4) || '4.7110'}° N, {activeSosAlert.longitude?.toFixed(4) || '-74.0721'}° W
+                Coordenadas GPS: {activeSosAlert.latitude?.toFixed(4) ?? '—'}° N, {activeSosAlert.longitude?.toFixed(4) ?? '—'}° W
               </Text>
             </View>
 
@@ -461,7 +508,7 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
               <TouchableOpacity
                 style={styles.sosAlertActionBtn}
                 activeOpacity={0.88}
-                onPress={() => navigation.navigate('ParentMonitor', { childId: activeSosAlert.childId })}
+                onPress={() => navigation.push('ParentMonitor', { childId: activeSosAlert.childId })}
               >
                 <Ionicons name="navigate" size={16} color={theme.colors.danger} />
                 <Text style={styles.sosAlertActionBtnText}>Ver en Mapa / Monitorear</Text>
@@ -476,186 +523,106 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         )}
 
-        {/* Suite de Módulos de Control Parental (Acceso Rápido) */}
-        <View style={styles.suiteSection}>
-          <View style={styles.suiteSectionHeader}>
-            <Text style={styles.suiteSectionTitle}>Suite de Control Parental</Text>
-            <View style={styles.freeBadge}>
-              <Ionicons name="shield-checkmark" size={13} color="#10B981" />
-              <Text style={styles.freeBadgeText}>100% Funcional • Sin Suscripción</Text>
-            </View>
-          </View>
-
-          <View style={styles.suiteGrid}>
-            {/* 1. Módulo Maestro: Monitoreo en Vivo */}
-            <TouchableOpacity
-              style={styles.suiteCard}
-              activeOpacity={0.85}
-              onPress={() => {
-                const targetId = children.length > 0 ? children[0].id : 'child_mateo_01';
-                navigation.navigate('ParentMonitor', { childId: targetId });
-              }}
-            >
-              <View style={[styles.suiteIconCircle, { backgroundColor: 'rgba(14, 165, 233, 0.15)' }]}>
-                <Ionicons name="videocam" size={22} color={theme.colors.parentAccent} />
-              </View>
-              <Text style={styles.suiteCardTitle}>Monitoreo en Vivo</Text>
-              <Text style={styles.suiteCardSub}>GPS, Pantalla, Cámara & Audio</Text>
+        {!selected ? <>
+          <Text style={styles.sectionTitle}>Dispositivos supervisados</Text>
+          {loading && !children.length ? <ActivityIndicator color={theme.colors.parentAccent} /> :
+            !children.length ? <Text style={styles.suiteCardSub}>Vincula un teléfono para empezar.</Text> :
+            children.map(child => (
+              <TouchableOpacity key={child.id} accessibilityRole="button"
+                accessibilityLabel={'Abrir ficha de ' + child.name}
+                style={[styles.childCard, {flexDirection:'row', alignItems:'center'}]}
+                onPress={() => { showSettings(false); selectDevice(child.id); }}>
+                <View style={styles.childAvatar}>
+                  <Ionicons name="phone-portrait-outline" size={24} color={theme.colors.parentAccent} />
+                </View>
+                <View style={{flex:1, marginHorizontal:14, gap:5}}>
+                  <Text style={styles.childName}>{child.name}</Text>
+                  <ConnectionBadge device={child.device} childId={child.id} />
+                  {children.some(c => c.id !== child.id && c.name === child.name) &&
+                    <Text style={styles.suiteCardSub}>ID · {child.id.slice(-6)}</Text>}
+                </View>
+                <Ionicons name="chevron-forward" size={22} color="#38BDF8" />
+              </TouchableOpacity>
+            ))}
+          <TouchableOpacity style={styles.viewUsageReportsBtn} onPress={() => navigation.navigate('ParentLinkQR')}>
+            <Text style={styles.viewUsageReportsTitle}>＋ Vincular dispositivo</Text>
+            <Ionicons name="qr-code-outline" size={20} color="#38BDF8" />
+          </TouchableOpacity>
+          <View style={styles.familySettings}>
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded:settings}}
+              style={styles.settingsHeader} onPress={()=>showSettings(!settings)}>
+              <Ionicons name="settings-outline" color="#A5B4FC" size={20}/>
+              <Text style={[styles.settingsTitle,{flex:1}]}>Ajustes familiares</Text>
+              <Ionicons name={settings?'chevron-up':'chevron-down'} color="#A5B4FC" size={18}/>
             </TouchableOpacity>
-
-            {/* 2. Módulo Maestro: Reglas y Bloqueo */}
-            <TouchableOpacity
-              style={styles.suiteCard}
-              activeOpacity={0.85}
-              onPress={() => {
-                const targetId = children.length > 0 ? children[0].id : 'child_mateo_01';
-                navigation.navigate('ParentRules', { childId: targetId });
-              }}
-            >
-              <View style={[styles.suiteIconCircle, { backgroundColor: 'rgba(99, 102, 241, 0.15)' }]}>
-                <Ionicons name="shield-checkmark" size={22} color={theme.colors.primary} />
-              </View>
-              <Text style={styles.suiteCardTitle}>Reglas y Bloqueo</Text>
-              <Text style={styles.suiteCardSub}>Apps, Horarios & Límites</Text>
-            </TouchableOpacity>
-
-            {/* 3. Módulo Maestro: Notificaciones */}
-            <TouchableOpacity
-              style={styles.suiteCard}
-              activeOpacity={0.85}
-              onPress={() => {
-                const targetId = children.length > 0 ? children[0].id : 'child_mateo_01';
-                navigation.navigate('NotificationHistory', { childId: targetId });
-              }}
-            >
-              <View style={[styles.suiteIconCircle, { backgroundColor: 'rgba(245, 158, 11, 0.15)' }]}>
-                <MaterialCommunityIcons name="bell-badge-outline" size={22} color={theme.colors.warning} />
-              </View>
-              <Text style={styles.suiteCardTitle}>Notificaciones</Text>
-              <Text style={styles.suiteCardSub}>Historial Completo & Búsqueda</Text>
-            </TouchableOpacity>
-
-            {/* 4. Módulo Maestro: Vinculación QR */}
-            <TouchableOpacity
-              style={styles.suiteCard}
-              activeOpacity={0.85}
-              onPress={() => navigation.navigate('ParentLinkQR')}
-            >
-              <View style={[styles.suiteIconCircle, { backgroundColor: 'rgba(16, 185, 129, 0.15)' }]}>
-                <MaterialCommunityIcons name="qrcode-plus" size={22} color={theme.colors.childAccent} />
-              </View>
-              <Text style={styles.suiteCardTitle}>Vinculación QR</Text>
-              <Text style={styles.suiteCardSub}>Vincular Nuevo Dispositivo</Text>
-            </TouchableOpacity>
-
-            {/* 5. Módulo Maestro: Asignar / Cambiar Contraseña PIN */}
-            <TouchableOpacity
-              style={styles.suiteCard}
-              activeOpacity={0.85}
-              onPress={() => {
+            {settings && <>
+              <TouchableOpacity accessibilityRole="button" style={styles.settingsRow} onPress={()=>{
                 setNewAdminPin('');
                 setConfirmAdminPin('');
                 setIsPinModalVisible(true);
-              }}
-            >
-              <View style={[styles.suiteIconCircle, { backgroundColor: 'rgba(245, 158, 11, 0.15)' }]}>
-                <Ionicons name="key" size={22} color="#F59E0B" />
-              </View>
-              <Text style={styles.suiteCardTitle}>PIN de Administrador</Text>
-              <Text style={styles.suiteCardSub}>Actual: {currentAdminPin} • Cambiar</Text>
-            </TouchableOpacity>
-
-            {/* 6. Módulo Maestro: App Oculta & Cómo Desocultarla */}
-            <TouchableOpacity
-              style={styles.suiteCard}
-              activeOpacity={0.85}
-              onPress={() => setIsUnhideModalVisible(true)}
-            >
-              <View style={[styles.suiteIconCircle, { backgroundColor: 'rgba(129, 140, 248, 0.15)' }]}>
-                <Ionicons name="eye-outline" size={22} color="#818CF8" />
-              </View>
-              <Text style={styles.suiteCardTitle}>App Oculta & Acceso</Text>
-              <Text style={styles.suiteCardSub}>Cómo abrirla y desocultarla</Text>
-            </TouchableOpacity>
+              }}>
+                <View style={[styles.settingsIcon,{backgroundColor:'#183B54'}]}>
+                  <Ionicons name="key-outline" size={21} color="#60D2FF"/>
+                </View>
+                <View style={{flex:1}}>
+                  <Text style={styles.settingsTitle}>PIN de administrador</Text>
+                  <Text style={styles.settingsDetail}>Cambiar el PIN familiar</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color="#94A3B8"/>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" style={styles.settingsRow} onPress={async()=>{
+                const result=await notificationService.enableParentAlerts();
+                if(Platform.OS==='web')window.alert(result);
+                else Alert.alert('Kibbo',result);
+              }}>
+                <View style={[styles.settingsIcon,{backgroundColor:'#3B3227'}]}>
+                  <MaterialCommunityIcons name="bell-ring-outline" size={21} color="#FBBF24"/>
+                </View>
+                <View style={{flex:1}}>
+                  <Text style={styles.settingsTitle}>Alertas SOS y de batería</Text>
+                  <Text style={styles.settingsDetail}>Activar en este equipo</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color="#94A3B8"/>
+              </TouchableOpacity>
+            </>}
           </View>
-        </View>
-
-        {/* Critical Battery 3% Safeguard Banner */}
-        <View style={styles.criticalBatteryGlobalBanner}>
-          <View style={styles.criticalBatteryIconBox}>
-            <MaterialCommunityIcons name="battery-alert" size={22} color="#F59E0B" />
-          </View>
-          <View style={{ flex: 1, marginLeft: 12 }}>
-            <Text style={styles.criticalBatteryGlobalTitle}>Protocolo de Batería Crítica (3%) Activo</Text>
-            <Text style={styles.criticalBatteryGlobalSub}>
-              Si el celular de tu hijo alcanza el 3%, transmitirá automáticamente su última ubicación por satélite antes de apagarse.
-            </Text>
-          </View>
-        </View>
-
-        {/* Section Header */}
-        <Text style={styles.sectionTitle}>Dispositivos Supervisados</Text>
-
-        {loading ? (
-          <ActivityIndicator size="large" color={theme.colors.parentAccent} style={{ marginTop: 24 }} />
-        ) : (
-          children.map((child) => {
-            const usedPercentage = Math.min(
-              100,
-              Math.round((child.timeUsedTodayMinutes / child.dailyTimeLimitMinutes) * 100)
-            );
-
-            return (
-              <View key={child.id} style={styles.childCard}>
+        </> : <>
+          <TouchableOpacity style={styles.stealthHintRow} onPress={() => selectDevice(null)}>
+            <Ionicons name="arrow-back" size={20} color="#38BDF8" />
+            <Text style={styles.viewUsageReportsTitle}>Mis dispositivos</Text>
+          </TouchableOpacity>
+          
+              <View key={selected.id} style={styles.childCard}>
                 {/* Child Header */}
                 <View style={styles.childHeader}>
                   <View style={styles.childAvatar}>
                     <FontAwesome5 name="user-astronaut" size={24} color={theme.colors.parentAccent} />
                   </View>
                   <View style={{ flex: 1, marginLeft: theme.spacing.md }}>
-                    <Text style={styles.childName}>{child.name}</Text>
+                    <Text style={styles.childName}>{selected.name}</Text>
                     {/* Real-time Telemetry Row: Online, Battery %, GPS status */}
                     <View style={styles.statusRow}>
-                      <View
-                        style={[
-                          styles.onlineDot,
-                          { backgroundColor: child.device.isOnline ? theme.colors.success : theme.colors.danger },
-                        ]}
-                      />
-                      <Text style={styles.statusText}>
-                        {child.device.isOnline ? 'En línea' : 'Desconectado'} •
-                      </Text>
-
-                      {/* Battery Badge */}
-                      <View style={styles.telemetryBadge}>
-                        <MaterialCommunityIcons
-                          name={child.device.batteryLevel > 20 ? 'battery-charging' : 'battery-alert'}
-                          size={14}
-                          color={child.device.batteryLevel > 20 ? theme.colors.success : theme.colors.danger}
-                        />
-                        <Text style={styles.telemetryBadgeText}>{child.device.batteryLevel}%</Text>
-                      </View>
-
+                      <ConnectionBadge device={selected.device} childId={selected.id} />
                       {/* GPS Badge */}
                       <View style={styles.telemetryBadge}>
                         <Ionicons
                           name="navigate"
                           size={11}
-                          color={child.device.isGpsOn ? theme.colors.parentAccent : theme.colors.textMuted}
+                          color={selected.device.isGpsOn ? theme.colors.parentAccent : theme.colors.textMuted}
                         />
                         <Text
                           style={[
                             styles.telemetryBadgeText,
-                            { color: child.device.isGpsOn ? theme.colors.parentAccent : theme.colors.textMuted },
+                            { color: selected.device.isGpsOn ? theme.colors.parentAccent : theme.colors.textMuted },
                           ]}
                         >
-                          {child.device.isGpsOn ? 'GPS ON' : 'GPS OFF'}
+                          {selected.device.isGpsOn ? 'Ubicación permitida' : 'Ubicación pendiente'}
                         </Text>
                       </View>
                     </View>
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    {child.isLocked && (
+                    {selected.isLocked && (
                       <View style={styles.lockedBadge}>
                         <Ionicons name="lock-closed" size={13} color={theme.colors.danger} />
                         <Text style={styles.lockedText}>Bloqueado</Text>
@@ -664,50 +631,58 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
                     <TouchableOpacity
                       style={styles.deleteChildBtn}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      onPress={() => handleDeleteChild(child.id, child.name)}
+                      onPress={() => handleDeleteChild(selected.id, selected.name)}
                     >
                       <Ionicons name="trash-outline" size={16} color="#94A3B8" />
                     </TouchableOpacity>
                   </View>
                 </View>
 
-                {/* Progress bar */}
-                <View style={styles.timeSection}>
-                  <View style={styles.timeLabels}>
-                    <Text style={styles.timeLabel}>Tiempo en pantalla hoy</Text>
-                    <Text style={styles.timeValue}>
-                      {child.timeUsedTodayMinutes} min / {child.dailyTimeLimitMinutes} min ({usedPercentage}%)
-                    </Text>
-                  </View>
-                  <View style={styles.progressBarBackground}>
-                    <View style={[styles.progressBarFill, { width: `${usedPercentage}%` }]} />
-                  </View>
-                </View>
+                <BatteryPanel device={selected.device} childId={selected.id} />
 
-                {/* Botón Destacado de Reportes de Bienestar Digital */}
-                <TouchableOpacity
-                  style={styles.viewUsageReportsBtn}
-                  activeOpacity={0.85}
-                  onPress={() => setSelectedChildReport(child)}
-                >
-                  <View style={styles.viewUsageReportsLeft}>
-                    <View style={styles.viewUsageReportsIcon}>
-                      <Ionicons name="pie-chart" size={16} color="#38BDF8" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.viewUsageReportsTitle}>Ver Reportes de Uso</Text>
-                      <Text style={styles.viewUsageReportsSub} numberOfLines={1}>
-                        Desglose gráfico por categorías
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={styles.viewUsageReportsRight}>
-                    <View style={styles.viewUsageReportsBadgeBox}>
-                      <Text style={styles.viewUsageReportsBadgeText}>BIENESTAR</Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={16} color="#38BDF8" />
-                  </View>
+                {/* Actions */}
+                <View style={styles.actionsRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.actionButton,
+                      selected.isLocked ? styles.actionUnlock : styles.actionLock,
+                    ]}
+                    onPress={() => handleToggleLock(selected.id, selected.isLocked)}
+                  >
+                    <Ionicons
+                      name={selected.isLocked ? 'lock-open-outline' : 'lock-closed-outline'}
+                      size={17}
+                      color={theme.colors.white}
+                    />
+                    <Text style={styles.actionButtonText}>
+                      {selected.isLocked ? 'Desbloquear' : 'Pausa Familiar'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.actionButton, styles.actionMonitor]}
+                    onPress={() => navigation.push('ParentMonitor', { childId: selected.id })}
+                  >
+                    <Ionicons name="videocam-outline" size={17} color={theme.colors.white} />
+                    <Text style={styles.actionButtonText}>GPS y monitor</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.actionButton, styles.actionRules]}
+                    onPress={() => navigation.navigate('ParentRules', { childId: selected.id })}
+                  >
+                    <Ionicons name="options-outline" size={17} color={theme.colors.white} />
+                    <Text style={styles.actionButtonText}>Reglas</Text>
+                  </TouchableOpacity>
+                </View>
+                <TouchableOpacity style={styles.viewUsageReportsBtn}
+                  onPress={() => navigation.push('NotificationHistory', {childId:selected.id})}>
+                  <Text style={styles.viewUsageReportsTitle}>Historial de alertas de Kibbo</Text>
+                  <Ionicons name="chevron-forward" size={18} color="#38BDF8"/>
                 </TouchableOpacity>
+                <ParentNotices key={"prefs:"+selected.id} id={selected.id}/>
+                <ParentUsage key={selected.id} id={selected.id} initial={selected.dailyTimeLimitMinutes}
+                  onSave={value=>setChildren(list=>list.map(c=>c.id===selected.id ? {...c,dailyTimeLimitMinutes:value}:c))}/>
 
                 {/* Botón informativo de app oculta / cómo abrirla o restaurarla */}
                 <TouchableOpacity
@@ -722,314 +697,10 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   <Ionicons name="chevron-forward" size={14} color="#818CF8" />
                 </TouchableOpacity>
 
-                {/* Actions */}
-                <View style={styles.actionsRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.actionButton,
-                      child.isLocked ? styles.actionUnlock : styles.actionLock,
-                    ]}
-                    onPress={() => handleToggleLock(child.id, child.isLocked)}
-                  >
-                    <Ionicons
-                      name={child.isLocked ? 'lock-open-outline' : 'lock-closed-outline'}
-                      size={17}
-                      color={theme.colors.white}
-                    />
-                    <Text style={styles.actionButtonText}>
-                      {child.isLocked ? 'Desbloquear' : 'Pausa Familiar'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.actionButton, styles.actionMonitor]}
-                    onPress={() => navigation.navigate('ParentMonitor', { childId: child.id })}
-                  >
-                    <Ionicons name="videocam-outline" size={17} color={theme.colors.white} />
-                    <Text style={styles.actionButtonText}>Monitorear</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.actionButton, styles.actionRules]}
-                    onPress={() => navigation.navigate('ParentRules', { childId: child.id })}
-                  >
-                    <Ionicons name="options-outline" size={17} color={theme.colors.white} />
-                    <Text style={styles.actionButtonText}>Reglas</Text>
-                  </TouchableOpacity>
-                </View>
+                <PermissionsPanel key={selected.id} id={selected.id}/>
               </View>
-            );
-          })
-        )}
-
-        {/* Intercepted Notifications Card (Vista Reciente: Máximo 3) */}
-        <View style={styles.notifSectionCard}>
-          <View style={styles.notifHeader}>
-            <View style={styles.notifIconCircle}>
-              <MaterialCommunityIcons name="bell-ring-outline" size={20} color={theme.colors.warning} />
-            </View>
-            <View style={{ flex: 1, marginLeft: 10 }}>
-              <Text style={styles.notifSectionTitle}>Notificaciones Recientes (En Vivo)</Text>
-              <Text style={styles.notifSectionSub}>Últimos 3 mensajes detectados en el teléfono</Text>
-            </View>
-          </View>
-
-          {notifications.slice(0, 3).map((n) => (
-            <View key={n.id} style={styles.notifItemRow}>
-              <View style={styles.appNamePill}>
-                <Text style={styles.appNameText}>{n.appName}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={styles.notifItemTopRow}>
-                  <Text style={styles.notifItemTitle}>{n.title}</Text>
-                  <Text style={styles.notifItemTime}>{formatRelativeTime(n.receivedAt)}</Text>
-                </View>
-                <Text style={styles.notifItemMessage} numberOfLines={2}>{n.message}</Text>
-              </View>
-            </View>
-          ))}
-
-          {/* Botón Ver Historial Completo (Ver todas) */}
-          <TouchableOpacity
-            style={styles.viewAllNotifsFooterBtn}
-            activeOpacity={0.75}
-            onPress={() => {
-              const targetId = children.length > 0 ? children[0].id : 'child_mateo_01';
-              navigation.navigate('NotificationHistory', { childId: targetId });
-            }}
-          >
-            <Text style={styles.viewAllNotifsFooterText}>Ver historial completo (Ver todas)</Text>
-            <Ionicons name="arrow-forward" size={16} color="#38BDF8" />
-          </TouchableOpacity>
-        </View>
+        </>}
       </ScrollView>
-
-      {/* ── MODAL DE REPORTES DE BIENESTAR DIGITAL ── */}
-      <Modal
-        visible={selectedChildReport !== null}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setSelectedChildReport(null)}
-      >
-        <View style={styles.reportModalOverlay}>
-          <View style={styles.reportModalContent}>
-            {/* Modal Header */}
-            <View style={styles.reportModalHeader}>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <View style={styles.reportIconCircle}>
-                  <Ionicons name="pie-chart" size={22} color="#38BDF8" />
-                </View>
-                <View style={{ marginLeft: 12 }}>
-                  <Text style={styles.reportModalTitle}>Reporte de Bienestar Digital</Text>
-                  <Text style={styles.reportModalSub}>
-                    {selectedChildReport?.name} • Estadísticas de hoy
-                  </Text>
-                </View>
-              </View>
-              <TouchableOpacity
-                style={styles.reportCloseBtn}
-                onPress={() => setSelectedChildReport(null)}
-              >
-                <Ionicons name="close" size={22} color={theme.colors.text} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView style={styles.reportScrollBody} showsVerticalScrollIndicator={false}>
-              {/* Highlight Summary Card */}
-              <View style={styles.reportSummaryCard}>
-                <View style={styles.reportSummaryTop}>
-                  <View>
-                    <Text style={styles.reportSummaryLabel}>TIEMPO TOTAL EN PANTALLA HOY</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'baseline', marginTop: 4 }}>
-                      <Text style={styles.reportBigHours}>1h 45m</Text>
-                      <Text style={styles.reportLimitText}> / 2h límite diario</Text>
-                    </View>
-                  </View>
-                  <View style={styles.reportHealthBadge}>
-                    <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-                    <Text style={styles.reportHealthBadgeText}>Equilibrado</Text>
-                  </View>
-                </View>
-
-                {/* Multi-category stacked horizontal bar */}
-                <View style={styles.stackedBarContainer}>
-                  <View style={[styles.stackedSegment, { width: '43%', backgroundColor: '#8B5CF6' }]} />
-                  <View style={[styles.stackedSegment, { width: '29%', backgroundColor: '#0EA5E9' }]} />
-                  <View style={[styles.stackedSegment, { width: '17%', backgroundColor: '#F59E0B' }]} />
-                  <View style={[styles.stackedSegment, { width: '11%', backgroundColor: '#10B981' }]} />
-                </View>
-
-                <Text style={styles.reportLimitWarning}>
-                  Quedan 15 minutos disponibles antes de alcanzar el límite diario configurado.
-                </Text>
-              </View>
-
-              {/* Categories Breakdown Section */}
-              <Text style={styles.reportSectionHeader}>Desglose por Categorías de Aplicaciones</Text>
-
-              {[
-                {
-                  name: 'Juegos & Gamers',
-                  icon: 'gamepad-variant',
-                  time: '45 min',
-                  pct: 43,
-                  color: '#8B5CF6',
-                  apps: 'Roblox, Brawl Stars, Free Fire',
-                },
-                {
-                  name: 'Redes Sociales',
-                  icon: 'share-variant',
-                  time: '30 min',
-                  pct: 29,
-                  color: '#0EA5E9',
-                  apps: 'TikTok, Instagram',
-                },
-                {
-                  name: 'Videos & Streaming',
-                  icon: 'play-circle',
-                  time: '18 min',
-                  pct: 17,
-                  color: '#F59E0B',
-                  apps: 'YouTube, Netflix',
-                },
-                {
-                  name: 'Mensajería & Comunicación',
-                  icon: 'message-text',
-                  time: '12 min',
-                  pct: 11,
-                  color: '#10B981',
-                  apps: 'WhatsApp, Discord',
-                },
-              ].map((cat) => (
-                <View key={cat.name} style={styles.categoryCard}>
-                  <View style={styles.categoryHeaderRow}>
-                    <View style={[styles.categoryIconCircle, { backgroundColor: `${cat.color}20` }]}>
-                      <MaterialCommunityIcons name={cat.icon as any} size={20} color={cat.color} />
-                    </View>
-                    <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={styles.categoryNameText}>{cat.name}</Text>
-                      <Text style={styles.categoryAppsText}>{cat.apps}</Text>
-                    </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={[styles.categoryTimeText, { color: cat.color }]}>{cat.time}</Text>
-                      <Text style={styles.categoryPctText}>{cat.pct}% del total</Text>
-                    </View>
-                  </View>
-
-                  {/* Progress Bar for Category */}
-                  <View style={styles.categoryBarBackground}>
-                    <View
-                      style={[
-                        styles.categoryBarFill,
-                        { width: `${cat.pct}%`, backgroundColor: cat.color },
-                      ]}
-                    />
-                  </View>
-                </View>
-              ))}
-
-              {/* Top Apps Section */}
-              <Text style={styles.reportSectionHeader}>Top Aplicaciones Más Usadas</Text>
-              <View style={styles.topAppsCard}>
-                {[
-                  { rank: 1, name: 'Roblox', cat: 'Juegos', time: '35 min', icon: 'gamepad-variant', color: '#8B5CF6' },
-                  { rank: 2, name: 'TikTok', cat: 'Redes', time: '25 min', icon: 'music-box', color: '#0EA5E9' },
-                  { rank: 3, name: 'YouTube', cat: 'Videos', time: '18 min', icon: 'youtube', color: '#F59E0B' },
-                  { rank: 4, name: 'WhatsApp', cat: 'Chat', time: '12 min', icon: 'whatsapp', color: '#10B981' },
-                ].map((app) => (
-                  <View key={app.name} style={styles.topAppRow}>
-                    <View style={styles.rankBadge}>
-                      <Text style={styles.rankBadgeText}>#{app.rank}</Text>
-                    </View>
-                    <View style={[styles.appMiniIcon, { backgroundColor: `${app.color}20` }]}>
-                      <MaterialCommunityIcons name={app.icon as any} size={18} color={app.color} />
-                    </View>
-                    <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={styles.topAppName}>{app.name}</Text>
-                      <Text style={styles.topAppCategory}>{app.cat}</Text>
-                    </View>
-                    <Text style={styles.topAppTime}>{app.time}</Text>
-                  </View>
-                ))}
-              </View>
-
-              {/* Weekly Trend Bar Chart */}
-              <Text style={styles.reportSectionHeader}>Tendencia Semanal (Horas / Día)</Text>
-              <View style={styles.weeklyChartCard}>
-                <View style={styles.weeklyBarsRow}>
-                  {[
-                    { day: 'Lun', hours: 1.5, hPct: 60 },
-                    { day: 'Mar', hours: 2.0, hPct: 80 },
-                    { day: 'Mié', hours: 1.8, hPct: 72 },
-                    { day: 'Jue', hours: 2.2, hPct: 88 },
-                    { day: 'Vie', hours: 1.9, hPct: 76 },
-                    { day: 'Sáb', hours: 2.5, hPct: 100 },
-                    { day: 'Dom', hours: 1.7, hPct: 68, current: true },
-                  ].map((d) => (
-                    <View key={d.day} style={styles.weeklyCol}>
-                      <Text style={styles.weeklyHourText}>{d.hours}h</Text>
-                      <View style={styles.weeklyBarBack}>
-                        <View
-                          style={[
-                            styles.weeklyBarFill,
-                            { height: `${d.hPct}%` },
-                            d.current && styles.weeklyBarFillCurrent,
-                          ]}
-                        />
-                      </View>
-                      <Text style={[styles.weeklyDayLabel, d.current && styles.weeklyDayLabelCurrent]}>
-                        {d.day}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-                <View style={styles.weeklyAverageRow}>
-                  <Ionicons name="stats-chart" size={14} color="#38BDF8" />
-                  <Text style={styles.weeklyAverageText}>
-                    Promedio diario semanal: <Text style={{ color: '#F8FAFC', fontWeight: '700' }}>1.9 horas/día</Text>
-                  </Text>
-                </View>
-              </View>
-
-              {/* Smart Insights Card */}
-              <View style={styles.insightBox}>
-                <View style={styles.insightIconBox}>
-                  <Ionicons name="sparkles" size={18} color="#F59E0B" />
-                </View>
-                <View style={{ flex: 1, marginLeft: 10 }}>
-                  <Text style={styles.insightTitle}>Diagnóstico de Bienestar</Text>
-                  <Text style={styles.insightSub}>
-                    Mateo ha respetado el Horario Escolar y el Modo Sueño. Los límites de juegos han evitado distracciones durante sus tareas.
-                  </Text>
-                </View>
-              </View>
-            </ScrollView>
-
-            {/* Modal Footer Buttons */}
-            <View style={styles.reportModalFooter}>
-              <TouchableOpacity
-                style={styles.reportAdjustRulesBtn}
-                activeOpacity={0.85}
-                onPress={() => {
-                  const cId = selectedChildReport?.id || 'child_mateo_01';
-                  setSelectedChildReport(null);
-                  navigation.navigate('ParentRules', { childId: cId });
-                }}
-              >
-                <Ionicons name="options-outline" size={17} color="#FFFFFF" />
-                <Text style={styles.reportAdjustRulesBtnText}>Ajustar Límites en Reglas</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.reportDoneBtn}
-                onPress={() => setSelectedChildReport(null)}
-              >
-                <Text style={styles.reportDoneBtnText}>Cerrar</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
 
       {/* ── MODAL: ASIGNAR NUEVA CONTRASEÑA / PIN DE ADMINISTRADOR ── */}
       <Modal
@@ -1235,14 +906,14 @@ export const ParentDashboardScreen: React.FC<Props> = ({ navigation }) => {
         animationType="fade"
         onRequestClose={() => setIsPinModalVisible(false)}
       >
-        <View style={styles.unhideModalBackdrop}>
+        <View style={styles.pinModalOverlay}>
           <View style={[styles.unhideModalCard, { maxHeight: '80%' }]}>
             <View style={{ alignItems: 'center', marginBottom: 16 }}>
               <View style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(245, 158, 11, 0.15)', alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
                 <Ionicons name="shield-checkmark" size={28} color="#F59E0B" />
               </View>
               <Text style={styles.unhideModalTitle}>Cambiar PIN Maestro</Text>
-              <Text style={[styles.unhideModalSubtitle, { textAlign: 'center' }]}>
+              <Text style={[styles.unhideModalSub, { textAlign: 'center' }]}>
                 Este PIN se usará para autorizar desinstalaciones o cambiar ajustes en el celular de tus hijos.
               </Text>
             </View>
@@ -1438,65 +1109,18 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 10,
   },
-  suiteCard: {
-    width: '48.4%',
-    backgroundColor: theme.colors.surface,
-    padding: 12,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    ...theme.shadows.card,
-  },
-  suiteIconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  suiteCardTitle: {
-    ...theme.typography.bodyBold,
-    color: theme.colors.text,
-    fontSize: 13,
-  },
+  familySettings:{marginVertical:16,borderRadius:18,overflow:'hidden',backgroundColor:'#1B273B',borderColor:'#33445E',borderWidth:1},
+  settingsHeader:{flexDirection:'row',alignItems:'center',gap:10,padding:16,backgroundColor:'#202D46'},
+  settingsRow:{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:16,marginHorizontal:14,borderTopWidth:1,borderTopColor:'#33445E'},
+  settingsIcon:{width:40,height:40,borderRadius:13,alignItems:'center',justifyContent:'center'},
+  settingsTitle:{fontSize:15,lineHeight:20,fontWeight:'600',color:'#F1F5F9'},
+  settingsDetail:{fontSize:13,lineHeight:18,marginTop:3,color:'#B2C2D8'},
   suiteCardSub: {
     ...theme.typography.caption,
     color: '#38BDF8',
     fontSize: 10,
     marginTop: 2,
     lineHeight: 13,
-  },
-  criticalBatteryGlobalBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(245, 158, 11, 0.12)',
-    padding: theme.spacing.md,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.35)',
-    marginBottom: theme.spacing.lg,
-  },
-  criticalBatteryIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(245, 158, 11, 0.2)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  criticalBatteryGlobalTitle: {
-    ...theme.typography.caption,
-    color: '#F59E0B',
-    fontWeight: '700',
-    fontSize: 12,
-  },
-  criticalBatteryGlobalSub: {
-    ...theme.typography.caption,
-    color: theme.colors.textSecondary,
-    fontSize: 11,
-    lineHeight: 15,
-    marginTop: 2,
   },
   sectionTitle: {
     ...theme.typography.h3,

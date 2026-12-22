@@ -1,3 +1,4 @@
+import type { Presence } from './connection';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../config/supabase';
 import { ChildProfile, LocationData, CommandType, NotificationLog } from '../types';
@@ -40,6 +41,7 @@ class SupabaseRealtimeService {
       channel
         .on('broadcast', { event: 'COMMAND' }, (payload) => {
           const cmd: RemoteCommand = payload.payload;
+          if (cmd?.targetChildId !== childId) return;
           this.commandListeners.forEach((listener) => {
             try {
               listener(cmd);
@@ -51,6 +53,7 @@ class SupabaseRealtimeService {
         // Listen for live location broadcast
         .on('broadcast', { event: 'LOCATION' }, (payload) => {
           const { childId: id, location } = payload.payload;
+          if (id !== childId) return;
           this.locationListeners.forEach((listener) => {
             try {
               listener(id, location);
@@ -62,6 +65,7 @@ class SupabaseRealtimeService {
         // Listen for device telemetry status broadcast (battery %, GPS)
         .on('broadcast', { event: 'TELEMETRY' }, (payload) => {
           const { childId: id, status } = payload.payload;
+          if (id !== childId) return;
           this.statusListeners.forEach((listener) => {
             try {
               listener(id, status);
@@ -73,6 +77,7 @@ class SupabaseRealtimeService {
         // Listen for intercepted notifications
         .on('broadcast', { event: 'NOTIFICATION_INTERCEPTED' }, (payload) => {
           const log: NotificationLog = payload.payload;
+          if (log?.childId !== childId) return;
           this.notificationListeners.forEach((listener) => {
             try {
               listener(log);
@@ -84,6 +89,7 @@ class SupabaseRealtimeService {
         // Listen for emergency SOS alerts
         .on('broadcast', { event: 'SOS_ALERT' }, (payload) => {
           const alert = payload.payload;
+          if (alert?.childId !== childId) return;
           this.sosListeners.forEach((listener) => {
             try {
               listener(alert);
@@ -138,13 +144,15 @@ class SupabaseRealtimeService {
 
     // 2. Persist to Supabase commands table
     try {
-      await supabase.from('commands').insert({
+      const { error } = await supabase.from('commands').insert({
         child_id: targetChildId,
         command_type: type,
         payload: payload || {},
         status: 'PENDING',
       });
+      if (error) throw error;
     } catch (err) {
+      if (type === 'SOS_ALERT') return false;
       console.warn('[Supabase commands] Broadcast delivered, db fallback note:', err);
     }
 
@@ -176,36 +184,21 @@ class SupabaseRealtimeService {
   /**
    * Broadcast telemetry status (battery level, GPS state, online status)
    */
-  async publishTelemetry(childId: string, batteryLevel: number, isGpsOn: boolean): Promise<void> {
-    const channel = this.getChannel(childId);
-    const status: Partial<ChildProfile> = {
-      device: {
-        id: `dev_${childId}`,
-        name: 'Dispositivo Supervisado',
-        model: 'Android',
-        batteryLevel,
-        isGpsOn,
-        isOnline: true,
-        lastSeen: 'Ahora',
-      },
-    };
-
-    await channel.send({
-      type: 'broadcast',
-      event: 'TELEMETRY',
-      payload: { childId, status },
+  async publishTelemetry(childId: string, batteryLevel: number | null, chargeState: ChildProfile['device']['chargeState'], presence: Omit<Presence, 'lastSeen'>) {
+    if (!childId) return;
+    const lastSeen = new Date().toISOString();
+    const { error } = await supabase.from('devices').upsert({
+      id: 'battery_' + childId,
+      child_id: childId,
+      battery_level: batteryLevel,
+      is_gps_on: presence.isGpsOn === true,
+      last_seen: lastSeen,
     });
-
-    try {
-      await supabase.from('devices').upsert({
-        child_id: childId,
-        battery_level: batteryLevel,
-        is_gps_on: isGpsOn,
-        last_seen: new Date().toISOString(),
-      });
-    } catch {
-      // Fallback
-    }
+    if (error) throw error;
+    await this.getChannel(childId).send({
+      type: 'broadcast', event: 'TELEMETRY',
+      payload: { childId, status: { device: { ...presence, batteryLevel, chargeState, lastSeen } } },
+    });
   }
 
   /**
@@ -245,9 +238,10 @@ class SupabaseRealtimeService {
    */
   subscribeToCommands(childId: string, listener: CommandListener): () => void {
     this.getChannel(childId);
-    this.commandListeners.add(listener);
+    const scoped: typeof listener = event => { if (event.targetChildId === childId) listener(event); };
+    this.commandListeners.add(scoped);
     return () => {
-      this.commandListeners.delete(listener);
+      this.commandListeners.delete(scoped);
     };
   }
 
@@ -256,9 +250,10 @@ class SupabaseRealtimeService {
    */
   subscribeToStatusUpdates(childId: string, listener: StatusListener): () => void {
     this.getChannel(childId);
-    this.statusListeners.add(listener);
+    const scoped: typeof listener = (id, value) => { if (id === childId) listener(id, value); };
+    this.statusListeners.add(scoped);
     return () => {
-      this.statusListeners.delete(listener);
+      this.statusListeners.delete(scoped);
     };
   }
 
@@ -267,9 +262,10 @@ class SupabaseRealtimeService {
    */
   subscribeToLocation(childId: string, listener: LocationListener): () => void {
     this.getChannel(childId);
-    this.locationListeners.add(listener);
+    const scoped: typeof listener = (id, value) => { if (id === childId) listener(id, value); };
+    this.locationListeners.add(scoped);
     return () => {
-      this.locationListeners.delete(listener);
+      this.locationListeners.delete(scoped);
     };
   }
 
@@ -278,9 +274,10 @@ class SupabaseRealtimeService {
    */
   subscribeToNotificationLogs(childId: string, listener: NotificationLogListener): () => void {
     this.getChannel(childId);
-    this.notificationListeners.add(listener);
+    const scoped: typeof listener = event => { if (event.childId === childId) listener(event); };
+    this.notificationListeners.add(scoped);
     return () => {
-      this.notificationListeners.delete(listener);
+      this.notificationListeners.delete(scoped);
     };
   }
 
@@ -289,9 +286,10 @@ class SupabaseRealtimeService {
    */
   subscribeToSosAlerts(childId: string, listener: SosAlertListener): () => void {
     this.getChannel(childId);
-    this.sosListeners.add(listener);
+    const scoped: typeof listener = event => { if (event.childId === childId) listener(event); };
+    this.sosListeners.add(scoped);
     return () => {
-      this.sosListeners.delete(listener);
+      this.sosListeners.delete(scoped);
     };
   }
 

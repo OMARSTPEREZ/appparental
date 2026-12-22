@@ -1,3 +1,4 @@
+import type { Presence } from '../services/connection';
 export type UserRole = 'parent' | 'child' | null;
 
 export type CommandType =
@@ -25,11 +26,12 @@ export interface InstalledApp {
   timeLimitMinutes?: number;
 }
 
-export interface DeviceInfo {
+export interface DeviceInfo extends Presence {
   id: string;
   name: string;
   model: string;
-  batteryLevel: number;
+  batteryLevel: number | null;
+  chargeState?: 'charging' | 'full' | 'paused' | 'unplugged' | 'unknown';
   isGpsOn: boolean;
   isOnline: boolean;
   lastSeen: string;
@@ -90,7 +92,7 @@ export interface PairingPayload {
 export type RootStackParamList = {
   RoleSelection: undefined;
   ParentStack: undefined;
-  ChildStack: undefined;
+  ChildStack: { scan: boolean } | undefined;
 };
 
 export type ParentStackParamList = {
@@ -100,7 +102,7 @@ export type ParentStackParamList = {
   ParentRules: { childId: string };
   ParentMonitor: { childId: string };
   ParentAlerts: { childId: string };
-  NotificationHistory: { childId?: string };
+  NotificationHistory: { childId: string };
 };
 
 export type ChildStackParamList = {
